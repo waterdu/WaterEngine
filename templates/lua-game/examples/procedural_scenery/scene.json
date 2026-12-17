@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "materials": {
+    "slate": {
+      "base_rgb": 3822445,
+      "roughness_permille": 850
+    },
+    "jade": {
+      "base_rgb": 4368505,
+      "metallic_permille": 150,
+      "roughness_permille": 420
+    },
+    "copper": {
+      "base_rgb": 15177803,
+      "metallic_permille": 450,
+      "roughness_permille": 360,
+      "emissive_rgb": 3412992
+    },
+    "navy": {
+      "base_rgb": 2179160,
+      "roughness_permille": 800
+    },
+    "ivory": {
+      "base_rgb": 16045710,
+      "roughness_permille": 550
+    }
+  },
+  "objects": [
+    {
+      "id": "floor",
+      "shape": "box",
+      "material": "slate",
+      "center_cm": [
+        -400,
+        -10,
+        -430
+      ],
+      "size_cm": [
+        1400,
+        20,
+        1200
+      ]
+    },
+    {
+      "id": "raised_deck",
+      "shape": "box",
+      "material": "navy",
+      "center_cm": [
+        -400,
+        15,
+        -420
+      ],
+      "size_cm": [
+        680,
+        30,
+        510
+      ]
+    },
+    {
+      "id": "entry_step",
+      "shape": "box",
+      "material": "jade",
+      "center_cm": [
+        -400,
+        8,
+        -130
+      ],
+      "size_cm": [
+        300,
+        16,
+        70
+      ]
+    },
+    {
+      "id": "portal_left",
+      "shape": "box",
+      "material": "jade",
+      "center_cm": [
+        -610,
+        185,
+        -560
+      ],
+      "size_cm": [
+        66,
+        310,
+        78
+      ]
+    },
+    {
+      "id": "portal_right",
+      "shape": "box",
+      "material": "jade",
+      "center_cm": [
+        -190,
+        185,
+        -560
+      ],
+      "size_cm": [
+        66,
+        310,
+        78
+      ]
+    },
+    {
+      "id": "portal_lintel",
+      "shape": "box",
+      "material": "copper",
+      "center_cm": [
+        -400,
+        365,
+        -560
+      ],
+      "size_cm": [
+        488,
+        50,
+        94
+      ]
+    },
+    {
+      "id": "west_plinth",
+      "shape": "box",
+      "material": "copper",
+      "center_cm": [
+        -690,
+        70,
+        -340
+      ],
+      "size_cm": [
+        100,
+        84,
+        140
+      ],
+      "yaw_deg": 90
+    },
+    {
+      "id": "east_plinth",
+      "shape": "box",
+      "material": "copper",
+      "center_cm": [
+        -110,
+        70,
+        -340
+      ],
+      "size_cm": [
+        100,
+        84,
+        140
+      ],
+      "yaw_deg": 270
+    },
+    {
+      "id": "west_lamp",
+      "shape": "box",
+      "material": "ivory",
+      "center_cm": [
+        -690,
+        124,
+        -340
+      ],
+      "size_cm": [
+        42,
+        24,
+        42
+      ]
+    },
+    {
+      "id": "east_lamp",
+      "shape": "box",
+      "material": "ivory",
+      "center_cm": [
+        -110,
+        124,
+        -340
+      ],
+      "size_cm": [
+        42,
+        24,
+        42
+      ]
+    }
+  ]
+}

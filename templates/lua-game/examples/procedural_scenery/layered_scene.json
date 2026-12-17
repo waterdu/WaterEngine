@@ -1,0 +1,340 @@
+{
+  "schema": 1,
+  "materials": {
+    "basalt": {
+      "base_rgb": 3162966,
+      "roughness_permille": 870
+    },
+    "deck": {
+      "base_rgb": 2307401,
+      "roughness_permille": 770
+    },
+    "mint": {
+      "base_rgb": 5486752,
+      "roughness_permille": 480
+    },
+    "amber": {
+      "base_rgb": 15381082,
+      "roughness_permille": 440,
+      "emissive_rgb": 2626818
+    },
+    "accent": {
+      "base_rgb": 8360924,
+      "roughness_permille": 620
+    },
+    "chalk": {
+      "base_rgb": 14731674,
+      "roughness_permille": 530
+    },
+    "dark": {
+      "base_rgb": 1784916,
+      "roughness_permille": 850
+    }
+  },
+  "objects": [
+    {
+      "id": "floor",
+      "shape": "box",
+      "material": "basalt",
+      "center_cm": [
+        -400,
+        -8,
+        -420
+      ],
+      "size_cm": [
+        1450,
+        16,
+        1570
+      ]
+    },
+    {
+      "id": "foreground_band",
+      "shape": "box",
+      "material": "dark",
+      "center_cm": [
+        -400,
+        2,
+        160
+      ],
+      "size_cm": [
+        790,
+        4,
+        100
+      ]
+    },
+    {
+      "id": "left_near_plinth",
+      "shape": "cylinder",
+      "material": "amber",
+      "center_cm": [
+        -714,
+        21,
+        144
+      ],
+      "size_cm": [
+        120,
+        42,
+        120
+      ]
+    },
+    {
+      "id": "right_near_plinth",
+      "shape": "cylinder",
+      "material": "amber",
+      "center_cm": [
+        -86,
+        21,
+        144
+      ],
+      "size_cm": [
+        120,
+        42,
+        120
+      ]
+    },
+    {
+      "id": "near_light",
+      "shape": "cylinder",
+      "material": "chalk",
+      "center_cm": [
+        -714,
+        52,
+        144
+      ],
+      "size_cm": [
+        66,
+        22,
+        66
+      ],
+      "repeat": {
+        "count": 2,
+        "step_cm": [
+          628,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "ascending_ramp",
+      "shape": "ramp",
+      "material": "mint",
+      "center_cm": [
+        -400,
+        48,
+        -168
+      ],
+      "size_cm": [
+        340,
+        96,
+        294
+      ]
+    },
+    {
+      "id": "landing",
+      "shape": "box",
+      "material": "deck",
+      "center_cm": [
+        -400,
+        48,
+        -487
+      ],
+      "size_cm": [
+        550,
+        96,
+        344
+      ]
+    },
+    {
+      "id": "side_inlay",
+      "shape": "box",
+      "material": "accent",
+      "center_cm": [
+        -665,
+        99,
+        -605
+      ],
+      "size_cm": [
+        40,
+        6,
+        22
+      ],
+      "repeat": {
+        "count": 6,
+        "step_cm": [
+          0,
+          0,
+          45
+        ]
+      }
+    },
+    {
+      "id": "opposite_inlay",
+      "shape": "box",
+      "material": "accent",
+      "center_cm": [
+        -135,
+        99,
+        -605
+      ],
+      "size_cm": [
+        40,
+        6,
+        22
+      ],
+      "repeat": {
+        "count": 6,
+        "step_cm": [
+          0,
+          0,
+          45
+        ]
+      }
+    },
+    {
+      "id": "middle_column",
+      "shape": "cylinder",
+      "material": "mint",
+      "center_cm": [
+        -596,
+        226,
+        -605
+      ],
+      "size_cm": [
+        72,
+        260,
+        72
+      ],
+      "repeat": {
+        "count": 2,
+        "step_cm": [
+          392,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "middle_cap",
+      "shape": "cylinder",
+      "material": "chalk",
+      "center_cm": [
+        -596,
+        362,
+        -605
+      ],
+      "size_cm": [
+        92,
+        16,
+        92
+      ],
+      "repeat": {
+        "count": 2,
+        "step_cm": [
+          392,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "middle_lintel",
+      "shape": "box",
+      "material": "amber",
+      "center_cm": [
+        -400,
+        387,
+        -605
+      ],
+      "size_cm": [
+        480,
+        42,
+        65
+      ]
+    },
+    {
+      "id": "rear_stage",
+      "shape": "box",
+      "material": "dark",
+      "center_cm": [
+        -400,
+        33,
+        -913
+      ],
+      "size_cm": [
+        690,
+        66,
+        280
+      ]
+    },
+    {
+      "id": "rear_fins",
+      "shape": "box",
+      "material": "accent",
+      "center_cm": [
+        -614,
+        208,
+        -860
+      ],
+      "size_cm": [
+        54,
+        286,
+        76
+      ],
+      "repeat": {
+        "count": 4,
+        "step_cm": [
+          140,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "far_side_ramp",
+      "shape": "ramp",
+      "material": "deck",
+      "center_cm": [
+        -753,
+        33,
+        -913
+      ],
+      "size_cm": [
+        140,
+        66,
+        212
+      ],
+      "yaw_deg": 90
+    },
+    {
+      "id": "far_shaft",
+      "shape": "cylinder",
+      "material": "amber",
+      "center_cm": [
+        -400,
+        179,
+        -988
+      ],
+      "size_cm": [
+        98,
+        226,
+        98
+      ]
+    },
+    {
+      "id": "far_marker",
+      "shape": "cylinder",
+      "material": "chalk",
+      "center_cm": [
+        -400,
+        307,
+        -988
+      ],
+      "size_cm": [
+        72,
+        30,
+        72
+      ]
+    }
+  ]
+}

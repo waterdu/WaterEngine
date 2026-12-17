@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "scene_radiance_sample",
+  "title": "WaterEngine | HDR and baked reflections",
+  "window": {
+    "width": 960,
+    "height": 540
+  },
+  "entry_script": "scripts/entry.lua",
+  "flow_script": "scripts/preview.lua",
+  "presentation": "presentation.json"
+}

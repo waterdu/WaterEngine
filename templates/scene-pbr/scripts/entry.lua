@@ -1,0 +1,1 @@
+-- Simulation-independent author example.

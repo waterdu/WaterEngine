@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "levels": {
+    "workshop": {
+      "model": "assets/generated/workshop.glb",
+      "environment": {
+        "exposure_tenths_ev": 0,
+        "key_yaw_degrees": 41,
+        "key_elevation_degrees": 55,
+        "key_rgb": 16773341,
+        "fill_rgb": 10929903,
+        "background_rgb": 3163228
+      }
+    }
+  },
+  "effects": {
+    "inspection_ring": {
+      "shape": "ring",
+      "rgb": 16757850,
+      "size_cm": 150,
+      "life_ticks": 24,
+      "rise_cm": 0
+    }
+  }
+}

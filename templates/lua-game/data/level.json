@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "starter_arena",
+  "title": "Starter Arena",
+  "asset_path": "assets/levels/starter_arena.glb",
+  "bounds": {
+    "min_x": -60000,
+    "max_x": 60000,
+    "min_z": -60000,
+    "max_z": 60000
+  },
+  "spawns": {
+    "versus_left": { "x": -24000, "z": 0, "facing": 1 },
+    "versus_right": { "x": 24000, "z": 0, "facing": -1 }
+  }
+}

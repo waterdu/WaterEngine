@@ -1,0 +1,13 @@
+material {
+    name : Island,
+    shadingModel : unlit,
+    culling : none,
+    requires : [ color ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(getColor().rgb, 1.0);
+    }
+}

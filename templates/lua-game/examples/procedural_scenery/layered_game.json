@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "layered_scenery",
+  "title": "WaterEngine Layered Scenery",
+  "entry_script": "scripts/main.lua",
+  "flow_script": "scripts/fixed_preview.lua",
+  "presentation": "data/presentation.json",
+  "window": {
+    "width": 1024,
+    "height": 576
+  }
+}

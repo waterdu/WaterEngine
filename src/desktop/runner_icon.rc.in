@@ -1,0 +1,2 @@
+#include "@CMAKE_CURRENT_SOURCE_DIR@/runner_icon_resource.h"
+IDI_WATERENGINE ICON "@WATERENGINE_ROOT@/tools/branding/water-engine.ico"

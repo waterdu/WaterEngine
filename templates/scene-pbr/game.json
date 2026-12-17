@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "scene_pbr_preview",
+  "title": "WaterEngine | Scene materials",
+  "window": {
+    "width": 960,
+    "height": 540
+  },
+  "entry_script": "scripts/entry.lua",
+  "flow_script": "scripts/preview.lua",
+  "presentation": "presentation.json"
+}

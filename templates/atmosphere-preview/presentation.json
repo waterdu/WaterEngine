@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "levels": {
+    "flat": {
+      "environment": {
+        "key_yaw_degrees": 18,
+        "key_elevation_degrees": 40,
+        "exposure_tenths_ev": 0,
+        "background_rgb": 1648181
+      },
+      "model": "assets/ridge_far_moon.glb"
+    },
+    "gradient": {
+      "environment": {
+        "key_elevation_degrees": 40,
+        "exposure_tenths_ev": 0,
+        "background_rgb": 1648181,
+        "sky_gradient": {
+          "horizon_rgb": 8878216,
+          "nadir_rgb": 2503492,
+          "zenith_rgb": 1914723
+        },
+        "key_yaw_degrees": 18
+      },
+      "model": "assets/ridge_far_moon.glb"
+    },
+    "far_fog": {
+      "environment": {
+        "key_elevation_degrees": 40,
+        "exposure_tenths_ev": 0,
+        "sky_gradient": {
+          "horizon_rgb": 8878216,
+          "nadir_rgb": 2503492,
+          "zenith_rgb": 1914723
+        },
+        "background_rgb": 1648181,
+        "distance_fog": {
+          "start_cm": 2200,
+          "end_cm": 7400,
+          "color_rgb": 6386053
+        },
+        "key_yaw_degrees": 18
+      },
+      "model": "assets/ridge_far_moon.glb"
+    },
+    "near_fog": {
+      "environment": {
+        "key_elevation_degrees": 40,
+        "exposure_tenths_ev": 0,
+        "sky_gradient": {
+          "horizon_rgb": 8878216,
+          "nadir_rgb": 2503492,
+          "zenith_rgb": 1914723
+        },
+        "background_rgb": 1648181,
+        "distance_fog": {
+          "start_cm": 2200,
+          "end_cm": 7400,
+          "color_rgb": 6386053
+        },
+        "key_yaw_degrees": 18
+      },
+      "model": "assets/ridge_near_moon.glb"
+    },
+    "far_fog_accent": {
+      "environment": {
+        "key_elevation_degrees": 40,
+        "exposure_tenths_ev": 0,
+        "sky_gradient": {
+          "horizon_rgb": 8878216,
+          "nadir_rgb": 2503492,
+          "zenith_rgb": 1914723
+        },
+        "background_rgb": 1648181,
+        "distance_fog": {
+          "start_cm": 2200,
+          "end_cm": 7400,
+          "color_rgb": 6386053
+        },
+        "key_yaw_degrees": 18
+      },
+      "model": "assets/ridge_far_moon.glb",
+      "material_overrides": {
+        "Near foothills": {
+          "tint_rgb": 8830887,
+          "emissive_rgb": 7389350,
+          "emissive_strength_percent": 24
+        }
+      }
+    }
+  },
+  "effects": {
+    "ridge_echo": {
+      "shape": "ring",
+      "rgb": 7399118,
+      "size_cm": 190,
+      "life_ticks": 18,
+      "rise_cm": 30
+    }
+  }
+}

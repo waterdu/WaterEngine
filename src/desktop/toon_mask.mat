@@ -1,0 +1,53 @@
+material {
+    linearFog : true,
+    name : ToonMask,
+    shadingModel : unlit,
+    culling : none,
+    blending : masked,
+    flipUV : false,
+    requires : [ uv0, tangents ],
+    parameters : [
+        { type : sampler2d, name : baseColorMap },
+        { type : float4,    name : baseColorFactor },
+        { type : int,       name : baseColorIndex },
+        { type : mat3,      name : baseColorUvMatrix },
+        { type : float,     name : alphaCutoff },
+        { type : float3,    name : emissiveFactor },
+        { type : float,     name : emissiveStrength },
+        { type : float,     name : metallicFactor },
+        { type : float,     name : roughnessFactor },
+        { type : float,     name : reflectance },
+        { type : float,     name : normalScale },
+        { type : float,     name : aoStrength },
+        { type : float3,    name : lightDir },
+        { type : float3,    name : keyColor },
+        { type : float3,    name : shadowTint },
+        { type : float3,    name : rimColor },
+        { type : float3,    name : emissiveColor }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 tex = texture(materialParams_baseColorMap, getUV0());
+        if (tex.a * materialParams.baseColorFactor.a < materialParams.alphaCutoff) discard;
+        vec3 albedo = tex.rgb * materialParams.baseColorFactor.rgb;
+        vec3 N = normalize(getWorldNormalVector());
+        if (!gl_FrontFacing) N = -N;
+        vec3 V = normalize(getWorldViewVector());
+        vec3 L = normalize(materialParams.lightDir);
+
+        float ndl = dot(N, L);
+        float litBand = smoothstep(-0.06, 0.06, ndl);
+        float specBand = smoothstep(0.62, 0.72, ndl);
+
+        vec3 shadowCol = albedo * materialParams.shadowTint;
+        vec3 cel = mix(shadowCol, albedo * materialParams.keyColor * 1.08, litBand);
+        cel += albedo * (0.14 * specBand);
+
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * smoothstep(-0.25, 0.45, ndl);
+        vec3 finalColor = cel + materialParams.rimColor * rim + materialParams.emissiveColor;
+        material.baseColor = vec4(finalColor, 1.0);
+    }
+}

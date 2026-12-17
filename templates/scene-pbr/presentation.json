@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "levels": {
+    "toon": {
+      "model": "assets/stage.glb",
+      "environment": {
+        "key_yaw_degrees": -38,
+        "key_elevation_degrees": 42,
+        "fill_rgb": 14737632,
+        "background_rgb": 3245132
+      },
+      "preview_camera": {
+        "eye_cm": [
+          -400,
+          680,
+          780
+        ],
+        "target_cm": [
+          -400,
+          145,
+          -420
+        ],
+        "fov_degrees": 56
+      }
+    },
+    "lit": {
+      "model": "assets/stage.glb",
+      "environment": {
+        "key_yaw_degrees": -38,
+        "key_elevation_degrees": 42,
+        "fill_rgb": 14737632,
+        "background_rgb": 3245132,
+        "pbr": {
+          "key_lux": 36000,
+          "ambient_lux": 18000,
+          "shadow_map_size": 512,
+          "point_lights": [
+            {
+              "x_cm": -360,
+              "y_cm": 210,
+              "z_cm": 70,
+              "radius_cm": 730,
+              "lumens": 85000,
+              "color_rgb": 16744332
+            }
+          ]
+        }
+      },
+      "preview_camera": {
+        "eye_cm": [
+          -400,
+          680,
+          780
+        ],
+        "target_cm": [
+          -400,
+          145,
+          -420
+        ],
+        "fov_degrees": 56
+      }
+    }
+  }
+}

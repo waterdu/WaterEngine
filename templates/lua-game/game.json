@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "my_lua_game",
+  "title": "WaterEngine Pure Lua Game",
+  "entry_script": "scripts/main.lua",
+  "default_level": "starter_arena",
+  "window": {
+    "width": 1280,
+    "height": 720
+  }
+}

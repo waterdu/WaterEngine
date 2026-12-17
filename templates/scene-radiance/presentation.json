@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "levels": {
+    "baseline": {
+      "model": "assets/stage.glb",
+      "preview_camera": {
+        "eye_cm": [
+          20,
+          170,
+          680
+        ],
+        "target_cm": [
+          0,
+          135,
+          -240
+        ],
+        "fov_degrees": 51
+      },
+      "environment": {
+        "background_rgb": 3102309,
+        "key_elevation_degrees": 65,
+        "key_rgb": 16777215,
+        "fill_rgb": 16777215,
+        "pbr": {
+          "key_lux": 14000,
+          "ambient_lux": 19000,
+          "shadow_map_size": 0
+        }
+      }
+    },
+    "sky_only": {
+      "model": "assets/stage.glb",
+      "preview_camera": {
+        "eye_cm": [
+          20,
+          170,
+          680
+        ],
+        "target_cm": [
+          0,
+          135,
+          -240
+        ],
+        "fov_degrees": 51
+      },
+      "environment": {
+        "background_rgb": 3102309,
+        "key_elevation_degrees": 65,
+        "key_rgb": 16777215,
+        "fill_rgb": 16777215,
+        "pbr": {
+          "key_lux": 14000,
+          "ambient_lux": 19000,
+          "shadow_map_size": 0
+        },
+        "radiance": {
+          "sky": "assets/demo-sky.ktx"
+        },
+        "mobile": {
+          "max_point_lights": 1,
+          "max_shadow_map_size": 0,
+          "sky_max_face": 64,
+          "reflection_max_face": 32
+        }
+      }
+    },
+    "both": {
+      "model": "assets/stage.glb",
+      "preview_camera": {
+        "eye_cm": [
+          20,
+          170,
+          680
+        ],
+        "target_cm": [
+          0,
+          135,
+          -240
+        ],
+        "fov_degrees": 51
+      },
+      "environment": {
+        "background_rgb": 3102309,
+        "key_elevation_degrees": 65,
+        "key_rgb": 16777215,
+        "fill_rgb": 16777215,
+        "pbr": {
+          "key_lux": 14000,
+          "ambient_lux": 19000,
+          "shadow_map_size": 0
+        },
+        "radiance": {
+          "sky": "assets/demo-sky.ktx",
+          "reflections": "assets/demo-reflections.ktx",
+          "reflection_intensity_lux": 19000
+        },
+        "mobile": {
+          "max_point_lights": 1,
+          "max_shadow_map_size": 0,
+          "sky_max_face": 64,
+          "reflection_max_face": 32
+        }
+      }
+    },
+    "reflect_only": {
+      "model": "assets/stage.glb",
+      "preview_camera": {
+        "eye_cm": [
+          20,
+          170,
+          680
+        ],
+        "target_cm": [
+          0,
+          135,
+          -240
+        ],
+        "fov_degrees": 51
+      },
+      "environment": {
+        "background_rgb": 3102309,
+        "key_elevation_degrees": 65,
+        "key_rgb": 16777215,
+        "fill_rgb": 16777215,
+        "pbr": {
+          "key_lux": 14000,
+          "ambient_lux": 19000,
+          "shadow_map_size": 0
+        },
+        "radiance": {
+          "reflections": "assets/demo-reflections.ktx",
+          "reflection_intensity_lux": 19000
+        },
+        "mobile": {
+          "max_point_lights": 1,
+          "max_shadow_map_size": 0,
+          "sky_max_face": 64,
+          "reflection_max_face": 32
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1912 @@
+#include "waterengine/config/strict_json.hpp"
+#include "waterengine/config/atomic_save.hpp"
+#include "waterengine/lua_host.hpp"
+#include "waterengine/version.hpp"
+#include "waterengine/runner/content_recipe.hpp"
+#include "native_match.hpp"
+#include "match_replay.hpp"
+#include "runner_presentation.hpp"
+#include "waterengine/runner/projectile_atlas.hpp"
+#include "runner_radiance.hpp"
+#ifdef __ANDROID__
+#include "android_window.hpp"
+#endif
+#ifdef WATERENGINE_RUNNER_DESKTOP
+#include "runner_desktop.hpp"
+#endif
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <thread>
+#include <cmath>
+#include <type_traits>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iomanip>
+#include <locale>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using waterengine::config::JsonObject;
+using waterengine::config::JsonValue;
+
+struct Game {
+    std::string id;
+    std::string title;
+    std::string entry;
+    std::string level;
+    std::string module;
+    std::string recipe_data;
+    std::string recipe_script;
+    std::string presentation;
+    std::string flow;
+    std::string catalog;
+    std::string touch, desktop_controls, window_icon;
+    int width = 0;
+    int height = 0;
+    bool frame_rate_overlay=false;
+};
+
+[[noreturn]] void fail(std::string field, std::string message) {
+    throw std::runtime_error(std::move(field) + ": " + std::move(message));
+}
+
+const JsonValue& required(const JsonObject& object, const char* key, std::string_view prefix) {
+    const auto found = object.find(key);
+    if (found == object.end()) fail(std::string(prefix) + key, "required field");
+    return found->second;
+}
+
+bool contains_control(std::string_view s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+std::string read_string(const JsonObject& object, const char* key, size_t max_length) {
+    const auto& value = required(object, key, "game.json.");
+    if (!value.is_string() || value.as_string().empty() || value.as_string().size() > max_length ||
+        contains_control(value.as_string())) {
+        fail(std::string("game.json.") + key, "expected a non-empty string of at most " +
+             std::to_string(max_length) + " bytes without control characters");
+    }
+    return value.as_string();
+}
+
+bool valid_id(std::string_view id) {
+    return !id.empty() && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
+bool valid_relative(std::string_view path) {
+    if (path.empty() || path.front() == '/' ||
+        path.find_first_of("\\:<>\"|?*") != std::string_view::npos) {
+        return false;
+    }
+    while (!path.empty()) {
+        const auto slash = path.find('/');
+        const auto segment = path.substr(0, slash);
+        if (segment.empty() || segment.back() == '.' || segment.back() == ' ') return false;
+        if (slash == std::string_view::npos) break;
+        path.remove_prefix(slash + 1);
+    }
+    return true;
+}
+
+bool valid_lua_path(std::string_view path) {
+    // The manifest chooses the Lua layout; file reads still enforce the project root.
+    return path.ends_with(".lua") && valid_relative(path);
+}
+
+Game parse_game(std::string_view content) {
+    JsonValue value;
+    std::string field, reason;
+    if (!waterengine::config::parse_strict_json(content, value, field, reason)) {
+        fail("game.json " + field, reason);
+    }
+    if (!value.is_object()) fail("game.json", "expected an object");
+    const auto& object = value.as_object();
+    const auto& schema = required(object, "schema", "game.json.");
+    if (!schema.is_int() || schema.as_int() != 1) fail("game.json.schema", "supported version is 1");
+    if (object.contains("native_modules")) fail("game.json.native_modules", "not supported by this runner");
+    Game game;
+    game.id = read_string(object, "id", 64);
+    if (!valid_id(game.id)) fail("game.json.id", "expected [a-z0-9_-]");
+    game.title = read_string(object, "title", 128);
+    game.entry = read_string(object, "entry_script", 256);
+    if (!valid_lua_path(game.entry)) fail("game.json.entry_script", "expected a relative .lua path inside the project");
+    if (object.contains("default_level")) {
+        game.level = read_string(object, "default_level", 64);
+        if (!valid_id(game.level)) fail("game.json.default_level", "expected [a-z0-9_-]");
+    }
+    if (object.contains("match_module")) {
+        game.module = read_string(object, "match_module", 64);
+        if (!valid_id(game.module)) fail("game.json.match_module", "expected a registered module ID");
+    }
+    if (const auto it = object.find("match_recipe"); it != object.end()) {
+        if (game.module.empty() || !it->second.is_object()) {
+            fail("game.json.match_recipe", "requires a native match_module and a recipe object");
+        }
+        const auto& recipe = it->second.as_object();
+        game.recipe_data = read_string(recipe, "data", 256);
+        game.recipe_script = read_string(recipe, "script", 256);
+        if (recipe.size() != 2 || !valid_relative(game.recipe_data) || !game.recipe_data.ends_with(".json") ||
+            !valid_lua_path(game.recipe_script)) {
+            fail("game.json.match_recipe", "expected safe project-relative .json and .lua paths");
+        }
+    }
+    if (object.contains("desktop_controls")) {
+        game.desktop_controls = read_string(object, "desktop_controls", 256);
+        if (!valid_relative(game.desktop_controls) || !game.desktop_controls.ends_with(".json"))
+            fail("game.json.desktop_controls", "expected a project-relative JSON path");
+    }
+    if (object.contains("touch_layout")) {
+        game.touch = read_string(object, "touch_layout", 256);
+        if (!valid_relative(game.touch) || !game.touch.ends_with(".json"))
+            fail("game.json.touch_layout", "expected a project-relative JSON path");
+    }
+    if (object.contains("match_catalog")) {
+        game.catalog = read_string(object, "match_catalog", 256);
+        if (!valid_relative(game.catalog) || !game.catalog.ends_with(".json"))
+            fail("game.json.match_catalog", "expected a project-relative JSON path");
+    }
+    if (object.contains("flow_script")) {
+        game.flow = read_string(object, "flow_script", 256);
+        if (!valid_lua_path(game.flow)) fail("game.json.flow_script", "expected a relative .lua path inside the project");
+    }
+    if (object.contains("presentation")) {
+        game.presentation = read_string(object, "presentation", 256);
+        if (!valid_relative(game.presentation) || !game.presentation.ends_with(".json"))
+            fail("game.json.presentation", "expected a project-relative JSON path");
+    }
+    if(const auto fps=object.find("frame_rate_overlay");fps!=object.end()) {
+        if(!fps->second.is_bool()) fail("game.json.frame_rate_overlay","expected boolean");
+        game.frame_rate_overlay=fps->second.as_bool();
+    }
+    const auto& window = required(object, "window", "game.json.");
+    if (!window.is_object()) fail("game.json.window", "expected an object");
+    const auto dimension = [&](const char* key) {
+        const auto& v = required(window.as_object(), key, "game.json.window.");
+        if (!v.is_int() || v.as_int() < 1 || v.as_int() > 8192) {
+            fail(std::string("game.json.window.") + key, "expected an integer between 1 and 8192");
+        }
+        return static_cast<int>(v.as_int());
+    };
+    game.width = dimension("width");
+    game.height = dimension("height");
+    if (const auto icon = window.as_object().find("icon"); icon != window.as_object().end()) {
+        if (!icon->second.is_string()) fail("game.json.window.icon", "expected a project-relative assets/*.ico path");
+        const auto& path = icon->second.as_string();
+        if (path.size() > 256 || contains_control(path) || !path.starts_with("assets/") ||
+            !path.ends_with(".ico") || !valid_relative(path))
+            fail("game.json.window.icon", "expected a project-relative assets/*.ico path");
+        game.window_icon = path;
+    }
+    return game;
+}
+
+std::string read_project_file(const fs::path& root, const fs::path& relative,
+                              std::string_view label, size_t limit) {
+    std::error_code ec;
+    const auto file = fs::canonical(root / relative, ec);
+    if (ec || !fs::is_regular_file(file, ec)) fail(std::string(label), "file not found or unreadable");
+    const auto [parent, child] = std::mismatch(root.begin(), root.end(), file.begin(), file.end());
+    if (parent != root.end() || child == file.end()) {
+        fail(std::string(label), "resolved path is outside the project");
+    }
+    std::ifstream input(file, std::ios::binary);
+    if (!input) fail(std::string(label), "cannot open file");
+    std::string content(limit + 1, '\0');
+    input.read(content.data(), static_cast<std::streamsize>(content.size()));
+    const auto n = static_cast<size_t>(input.gcount());
+    if (input.bad()) fail(std::string(label), "read failed");
+    if (n > limit) fail(std::string(label), "file exceeds size limit");
+    content.resize(n);
+    if (content.starts_with("\xef\xbb\xbf")) content.erase(0, 3);
+    return content;
+}
+
+fs::path project_file(const fs::path& root, const fs::path& relative, std::string_view label) {
+    std::error_code ec;
+    const auto file = fs::canonical(root / relative, ec);
+    if (ec || !fs::is_regular_file(file, ec)) fail(std::string(label), "file not found or unreadable");
+    const auto [parent, child] = std::mismatch(root.begin(), root.end(), file.begin(), file.end());
+    if (parent != root.end() || child == file.end()) fail(std::string(label), "resolved path is outside the project");
+    return file;
+}
+
+waterengine::runner::Presentation read_presentation(const fs::path& root,
+                                                     std::string_view relative,
+                                                                                                          const std::string& initial_level, bool native_assets) {
+    using namespace waterengine::runner;
+    const auto label = std::string(relative);
+    const auto fail_field = [&](const std::string& field, const char* message) {
+        fail(label + "." + field, message);
+    };
+    const auto object = [&](const JsonValue& v, const std::string& k) -> const JsonObject& {
+        if (!v.is_object()) fail_field(k, "expected an object");
+        return v.as_object();
+    };
+    const auto string = [&](const JsonValue& v, const std::string& k) -> const std::string& {
+        if (!v.is_string() || v.as_string().empty() || v.as_string().size() > 256 || contains_control(v.as_string()))
+            fail_field(k, "expected a non-empty string of at most 256 bytes");
+        return v.as_string();
+    };
+    const auto asset = [&](const JsonValue& v, const std::string& k, std::string_view extension) {
+        const auto& path = string(v, k);
+        if (!valid_relative(path) || !path.ends_with(extension)) fail_field(k, "invalid relative asset path or extension");
+        const auto file = project_file(root, fs::u8path(path), label + "." + k + " (" + path + ")");
+        std::error_code ec;
+        const auto size = fs::file_size(file, ec);
+        if (ec || size < 12 || size > 128u * 1024u * 1024u) fail_field(k, "invalid asset size");
+        return file;
+    };
+    const auto integer = [&](const JsonObject& obj, std::string_view key, const std::string& prefix,
+                             int fallback, int min, int max) {
+        const auto it = obj.find(std::string(key));
+        if (it == obj.end()) return fallback;
+        if (!it->second.is_int() || it->second.as_int() < min || it->second.as_int() > max)
+            fail_field(prefix + "." + std::string(key), "integer outside supported range");
+        return static_cast<int>(it->second.as_int());
+    };
+    const auto boolean = [&](const JsonObject& values, const char* key, const std::string& where, bool fallback) {
+        if (const auto it = values.find(key); it != values.end()) {
+            if (!it->second.is_bool()) fail_field(where + "." + key, "expected boolean");
+            return it->second.as_bool();
+        }
+        return fallback;
+    };
+    const auto fields = [&](const JsonObject& values, const std::string& where,
+                            std::initializer_list<std::string_view> allowed) {
+        for (const auto& [name, _] : values)
+            if (std::find(allowed.begin(), allowed.end(), name) == allowed.end())
+                fail_field(where + "." + name, "unknown field");
+    };
+    const auto model = [&](const JsonObject& def, const std::string& k, ModelDefinition& m) {
+        m.model = asset(required(def, "model", label + "." + k + "."), k + ".model", ".glb");
+        if (const auto it = def.find("scale_percent"); it != def.end()) {
+            const auto& v = it->second;
+            if (!v.is_int() || v.as_int() < 1 || v.as_int() > 10000)
+                fail_field(k + ".scale_percent", "expected integer 1..10000");
+            m.scale_percent = static_cast<int>(v.as_int());
+        }
+        m.yaw_degrees = integer(def, "yaw_degrees", k, 0, -360, 360);
+        m.offset_y_cm = integer(def, "offset_y_cm", k, 0, -2500, 2500);
+        if (const auto it = def.find("ground_to_bounds"); it != def.end()) {
+            if (!it->second.is_bool()) fail_field(k + ".ground_to_bounds", "expected boolean");
+            m.ground_to_bounds = it->second.as_bool();
+        }
+        if (const auto it=def.find("material_overrides");it!=def.end()) {
+            const auto prefix=k+".material_overrides";
+            const auto& overrides=object(it->second,prefix);
+            if (overrides.size()>16) fail_field(prefix,"at most 16 material slots");
+            for (const auto& [slot,value]:overrides) {
+                const auto path=prefix+"."+slot;
+                if (slot.empty() || slot.size()>128 || contains_control(slot))
+                    fail_field(path,"expected a non-empty exact GLB material name up to 128 bytes");
+                const auto& options=object(value,path);
+                fields(options,path,{"seat","tint_rgb","emissive_rgb","emissive_strength_percent"});
+                ToonSlotOverride spec;
+                if (options.contains("seat")) spec.seat=integer(options,"seat",path,1,1,2);
+                if (options.contains("tint_rgb")) spec.tint_rgb=integer(options,"tint_rgb",path,0xffffff,0,0xffffff);
+                if (options.contains("emissive_rgb"))
+                    spec.emissive_rgb=integer(options,"emissive_rgb",path,0,0,0xffffff);
+                if (!spec.tint_rgb && !spec.emissive_rgb) fail_field(path,"requires tint_rgb or emissive_rgb");
+                if (!spec.emissive_rgb && options.contains("emissive_strength_percent"))
+                    fail_field(path+".emissive_strength_percent","requires emissive_rgb");
+                spec.emissive_strength_percent=integer(options,"emissive_strength_percent",path,100,0,500);
+                m.material_overrides.emplace(slot,spec);
+            }
+        }
+    };
+    const auto text = read_project_file(root, fs::u8path(relative), label, 64 * 1024);
+    JsonValue data;
+    std::string field, reason;
+    if (!waterengine::config::parse_strict_json(text, data, field, reason)) fail(label + " " + field, reason);
+    const auto& top = object(data, "");
+    const auto& schema = required(top, "schema", label + ".");
+    if (!schema.is_int() || schema.as_int() != 1) fail_field("schema", "supported version is 1");
+    const JsonObject empty{};
+    const auto collection = [&](const char* name) -> const JsonObject& {
+        if (const auto it=top.find(name);it!=top.end()) return object(it->second,name);
+        if (native_assets) fail_field(name,"missing required native presentation collection");
+        return empty;
+    };
+    Presentation p;
+    if (const auto images = top.find("ui_images"); images != top.end()) {
+        for (const auto& [id, value] : object(images->second, "ui_images")) {
+            const auto k = "ui_images." + id;
+            if (p.ui_images.size() >= 64 || !waterengine::script::valid_ui_image_id(id))
+                fail_field(k, "expected one of at most 64 logical image IDs");
+            const auto& relative = string(value, k);
+            if (!relative.starts_with("assets/")) fail_field(k, "images must be below assets/");
+            const auto ext=relative.ends_with(".jpg") ? ".jpg" : relative.ends_with(".jpeg") ? ".jpeg" : ".png";
+            const auto file = asset(value,k,ext);
+            std::error_code ec;
+            const auto size = fs::file_size(file,ec);
+            if (ec || size > 8u * 1024u * 1024u) fail_field(k,"image is larger than 8 MiB");
+            p.ui_images.emplace(id,file);
+        }
+    }
+    if (const auto effects = top.find("effects"); effects != top.end()) {
+        for (const auto& [id, value] : object(effects->second,"effects")) {
+            const auto k = "effects." + id;
+            if (!valid_id(id) || p.effects.size() >= 32) fail_field(k,"expected one of at most 32 effect IDs");
+            const auto& v = object(value,k);
+            fields(v,k,{"shape","rgb","size_cm","life_ticks","rise_cm"});
+            EffectDefinition effect;
+            if (const auto shape = v.find("shape"); shape != v.end()) {
+                const auto& name = string(shape->second,k + ".shape");
+                if (name == "ring") effect.shape = EffectDefinition::Shape::ring;
+                else if (name == "slash") effect.shape = EffectDefinition::Shape::slash;
+                else if (name != "spark") fail_field(k + ".shape","expected spark, ring, or slash");
+            }
+            effect.rgb = integer(v,"rgb",k,0xffffff,0,0xffffff);
+            effect.size_cm = integer(v,"size_cm",k,100,10,500);
+            effect.life_ticks = integer(v,"life_ticks",k,15,1,180);
+            effect.rise_cm = integer(v,"rise_cm",k,45,-200,200);
+            p.effects.emplace(id,effect);
+        }
+    }
+    if (const auto markers = top.find("seat_marker_rgb"); markers != top.end()) {
+        const auto& v = object(markers->second,"seat_marker_rgb");
+        fields(v,"seat_marker_rgb",{"p1","p2"});
+        p.seat_marker_rgb = std::array<uint32_t,2>{
+            uint32_t(integer(v,"p1","seat_marker_rgb",0x42d8ff,0,0xffffff)),
+            uint32_t(integer(v,"p2","seat_marker_rgb",0xffa758,0,0xffffff))
+        };
+    }
+    for (const auto& [key, val] : collection("audio")) {
+        if (!valid_id(key) || key.size() > 64) fail_field("audio." + key, "expected a cue ID");
+        if (p.audio.size() >= 64) fail_field("audio", "at most 64 cues are allowed");
+        p.audio.emplace(key, asset(val, "audio." + key, ".wav"));
+    }
+    if (const auto it=top.find("menu_bgm");it!=top.end()) {
+        p.menu_bgm=string(it->second,"menu_bgm");
+        if (!p.audio.contains(p.menu_bgm)) fail_field("menu_bgm","unknown audio cue");
+    }
+    if (const auto it=top.find("menu_bgm_intro");it!=top.end()) {
+        p.menu_bgm_intro=string(it->second,"menu_bgm_intro");
+        if (p.menu_bgm.empty() || !p.audio.contains(p.menu_bgm_intro))
+            fail_field("menu_bgm_intro","requires a looping menu_bgm and a registered intro cue");
+    }
+    const auto read_feedback = [&](const auto& entries,const std::string& field,auto set) {
+        for (const auto& [name,value]:object(entries,field)) {
+            const auto key=field+"."+name;
+            unsigned id=0;
+            if (name=="hit") id=WE_PRESENT_EVENT_HIT;
+            else if (name=="block") id=WE_PRESENT_EVENT_BLOCK;
+            else if (name=="graze") id=WE_PRESENT_EVENT_GRAZE;
+            else fail_field(key,"expected a hit, block, or graze mapping");
+            const auto& v=object(value,key);
+            fields(v,key,{"effect","audio","gain_percent","socket","socket_actor"});
+            waterengine::runner::CombatFeedback out;
+            if (const auto effect=v.find("effect");effect!=v.end()) {
+                out.effect=string(effect->second,key+".effect");
+                if (!p.effects.contains(out.effect)) fail_field(key+".effect","unregistered effect cue");
+            }
+            if (const auto audio=v.find("audio");audio!=v.end()) {
+                out.audio=string(audio->second,key+".audio");
+                if (!p.audio.contains(out.audio)) fail_field(key+".audio","unregistered audio cue");
+            }
+            if (const auto node=v.find("socket");node!=v.end()) {
+                out.socket=string(node->second,key+".socket");
+                if (out.effect.empty() || out.socket.empty() || out.socket.size()>128 ||
+                    std::any_of(out.socket.begin(),out.socket.end(),[](unsigned char c){return c<32 || c==127;}))
+                    fail_field(key+".socket","expected a nonempty GLB node name and registered effect");
+            }
+            if (const auto actor=v.find("socket_actor");actor!=v.end()) {
+                const auto who=string(actor->second,key+".socket_actor");
+                if (out.socket.empty() || (who!="source" && who!="target"))
+                    fail_field(key+".socket_actor","requires socket and either source or target");
+                out.source_socket=who=="source";
+            }
+            out.gain_percent=integer(v,"gain_percent",key,80,0,100);
+            set(id,std::move(out));
+        }
+    };
+    if (const auto top_feedback=top.find("combat_feedback");top_feedback!=top.end()) {
+        read_feedback(top_feedback->second,"combat_feedback",[&](unsigned id,auto entry) {
+            p.combat_feedback[id]=std::move(entry);
+        });
+    }
+    for (const auto& [key, val] : collection("levels")) {
+        const auto k = "levels." + key;
+        if (!valid_id(key) || key.size() > 64) fail_field(k, "expected level ID");
+        const auto& v = object(val, k);
+        auto& l = p.levels[key];
+        model(v, k, l);
+        if(const auto clip=v.find("ambient_animation");clip!=v.end())
+            l.ambient_animation=string(clip->second,k+".ambient_animation");
+        if (const auto it=v.find("preview_camera");it!=v.end()) {
+            const auto key=k+".preview_camera";
+            const auto& pc=object(it->second,key);
+            fields(pc,key,{"eye_cm","target_cm","fov_degrees"});
+            const auto xyz=[&](const char* name) {
+                const auto path=key+"."+name;
+                const auto& value=required(pc,name,label+"."+key+".");
+                if (!value.is_array() || value.as_array().size()!=3)
+                    fail_field(path,"expected three integer centimetre coordinates");
+                std::array<int,3> result{};
+                for (std::size_t i=0;i<result.size();++i) {
+                    const auto& axis=value.as_array()[i];
+                    if (!axis.is_int() || axis.as_int() < -40000 || axis.as_int() > 40000)
+                        fail_field(path,"coordinates must be integers within -40000..40000 cm");
+                    result[i]=static_cast<int>(axis.as_int());
+                }
+                return result;
+            };
+            LevelPreviewCamera shot{xyz("eye_cm"),xyz("target_cm"),integer(pc,"fov_degrees",key,50,20,85)};
+            if (shot.eye_cm[0]==shot.target_cm[0] && shot.eye_cm[2]==shot.target_cm[2])
+                fail_field(key,"eye and target require a horizontal separation");
+            l.preview_camera=shot;
+        }
+        if (const auto it = v.find("camera"); it != v.end()) {
+            const auto& c = object(it->second, k + ".camera");
+            const auto lab = k + ".camera";
+            fields(c,lab,{"fov_degrees","minimum_distance_cm","maximum_distance_cm","focus_height_cm","seat_follow",
+                          "rise_percent","fit_actors","horizontal_margin_percent","vertical_margin_percent",
+                          "motion_headroom_cm","extra_actor_radius_cm","follow_percent","wall_margin_cm","occlusion"});
+            BattleCamera camera;
+            camera.fov_degrees = integer(c,"fov_degrees",lab,58,25,90);
+            camera.minimum_distance_cm = integer(c,"minimum_distance_cm",lab,580,150,8000);
+            camera.maximum_distance_cm = integer(c,"maximum_distance_cm",lab,2600,camera.minimum_distance_cm,15000);
+            if (camera.maximum_distance_cm < camera.minimum_distance_cm) fail_field(lab, "maximum distance below minimum");
+            camera.focus_height_cm = integer(c,"focus_height_cm",lab,155,30,800);
+            camera.rise_percent = integer(c,"rise_percent",lab,48,15,180);
+            camera.fit_actors = boolean(c,"fit_actors",lab,false);
+            camera.horizontal_margin_percent = integer(c,"horizontal_margin_percent",lab,9,0,30);
+            camera.vertical_margin_percent = integer(c,"vertical_margin_percent",lab,12,0,30);
+            camera.motion_headroom_cm = integer(c,"motion_headroom_cm",lab,35,0,500);
+            camera.extra_actor_radius_cm = integer(c,"extra_actor_radius_cm",lab,30,0,500);
+            camera.follow_percent = integer(c,"follow_percent",lab,22,1,100);
+            camera.wall_margin_cm = integer(c,"wall_margin_cm",lab,65,0,400);
+            if (const auto entry=c.find("seat_follow");entry!=c.end()) {
+                const auto key=lab+".seat_follow";
+                const auto& f=object(entry->second,key);
+                fields(f,key,{"seat","anchor_height_mm","distance_cm","near_clip_cm","shoulder_cm","side_percent",
+                    "arm_cm","free_shoulder_cm","free_side_percent","free_arm_cm","visual_yaw_deg","visual_pitch_deg",
+                    "close_blend_cm","initial_pitch_deg","lock_freeze_cm","lock_ramp_end_cm","lock_speed_deg",
+                    "lock_smooth_ms","transition_deg_per_second","look_millideg_per_px","zoom_step_cm","max_zoom_notches","zoom_smooth_ms",
+                    "max_look_delta","manual_grace_ms","mode_blend_ms","pitch_min_deg","pitch_max_deg",
+                    "free_pitch_min_deg","free_pitch_max_deg","auto_lock","hold_manual_until_activity",
+                    "zoom_enters_observation","invert_mouse_y","min_eye_y_cm","max_eye_y_cm",
+                    "interpolate_position","surface_probe"});
+                if (camera.fit_actors) fail_field(key,"seat_follow and fit_actors are mutually exclusive");
+                waterengine::runner::SeatFollowConfig spec;
+                const auto num=[&](const char* name,int defaults,int lo,int hi) {
+                    return integer(f,name,key,defaults,lo,hi);
+                };
+                spec.seat=unsigned(num("seat",1,1,2));
+                spec.height=num("anchor_height_mm",camera.focus_height_cm*10,0,8000)*.001;
+                spec.min_distance=camera.minimum_distance_cm*.01;
+                spec.max_distance=camera.maximum_distance_cm*.01;
+                spec.distance=num("distance_cm",std::clamp(500,camera.minimum_distance_cm,camera.maximum_distance_cm),
+                    camera.minimum_distance_cm,camera.maximum_distance_cm)*.01;
+                spec.near_clip=num("near_clip_cm",10,2,100)*.01;
+                spec.shoulder=num("shoulder_cm",100,0,600)*.01;
+                spec.side=num("side_percent",65,0,100)*.01;
+                spec.arm=num("arm_cm",0,-350,350)*.01;
+                spec.free_shoulder=num("free_shoulder_cm",50,0,600)*.01;
+                spec.free_side=num("free_side_percent",60,0,100)*.01;
+                spec.free_arm=num("free_arm_cm",0,-350,350)*.01;
+                spec.visual_yaw=num("visual_yaw_deg",0,-90,90);
+                spec.visual_pitch=num("visual_pitch_deg",0,-45,45);
+                spec.close_blend_distance=num("close_blend_cm",std::min(camera.maximum_distance_cm,camera.minimum_distance_cm+150),
+                    camera.minimum_distance_cm,camera.maximum_distance_cm)*.01;
+                spec.initial_pitch=num("initial_pitch_deg",0,-85,89);
+                spec.lock_freeze=num("lock_freeze_cm",150,0,2500)*.01;
+                spec.lock_ramp_end=num("lock_ramp_end_cm",std::max(300,int(spec.lock_freeze*100)+1),0,4000)*.01;
+                if (spec.lock_ramp_end<=spec.lock_freeze) fail_field(key,"lock_ramp_end_cm must exceed lock_freeze_cm");
+                spec.lock_speed=num("lock_speed_deg",360,1,1000);
+                spec.lock_smooth=num("lock_smooth_ms",120,1,5000)*.001;
+                spec.transition_speed=num("transition_deg_per_second",75,1,720);
+                spec.sensitivity=num("look_millideg_per_px",200,1,4000)*.001;
+                spec.zoom_step=num("zoom_step_cm",50,1,150)*.01;
+                spec.zoom_smooth_seconds=num("zoom_smooth_ms",0,0,500)*.001;
+                spec.max_notches=num("max_zoom_notches",3,1,10);
+                spec.max_look_delta=num("max_look_delta",400,10,2000);
+                spec.grace=num("manual_grace_ms",1200,0,6000)*.001;
+                spec.mode_blend=num("mode_blend_ms",350,1,3000)*.001;
+                spec.pitch_min=num("pitch_min_deg",-25,-89,89);
+                spec.pitch_max=num("pitch_max_deg",45,-89,90);
+                spec.free_pitch_min=num("free_pitch_min_deg",-55,-89,89);
+                spec.free_pitch_max=num("free_pitch_max_deg",89,-89,90);
+                if (spec.pitch_min>spec.pitch_max || spec.free_pitch_min>spec.free_pitch_max)
+                    fail_field(key,"pitch minima must not exceed maxima");
+                spec.auto_lock=boolean(f,"auto_lock",key,true);
+                spec.hold_manual_until_activity=boolean(f,"hold_manual_until_activity",key,false);
+                spec.zoom_enters_observation=boolean(f,"zoom_enters_observation",key,true);
+                spec.invert_mouse_y=boolean(f,"invert_mouse_y",key,false);
+                if (f.contains("min_eye_y_cm")) spec.min_eye_y=num("min_eye_y_cm",0,-100000,100000)*.01;
+                if (f.contains("max_eye_y_cm")) spec.max_eye_y=num("max_eye_y_cm",0,-100000,100000)*.01;
+                if (spec.min_eye_y && spec.max_eye_y && *spec.min_eye_y>=*spec.max_eye_y)
+                    fail_field(key,"min_eye_y_cm must be less than max_eye_y_cm");
+                camera.interpolate_position=boolean(f,"interpolate_position",key,false);
+                if (const auto found=f.find("surface_probe");found!=f.end()) {
+                    const auto section=key+".surface_probe";
+                    const auto& probe=object(found->second,section);
+                    fields(probe,section,{"level_manifest","units_per_metre","ground_mask","ceiling_mask"});
+                    const auto path=probe.find("level_manifest");
+                    if (path==probe.end()) fail_field(section+".level_manifest","required field");
+                    const auto source=string(path->second,section+".level_manifest");
+                    if (!valid_relative(source) || !source.ends_with(".json"))
+                        fail_field(section+".level_manifest","expected project-root relative JSON");
+                    if (spec.min_eye_y || spec.max_eye_y) fail_field(section,"cannot combine surface probe and eye planes");
+                    SeatFollowSurface surface;
+                    waterengine::level::ManifestError err;
+                    if (!waterengine::level::parse_level_manifest(read_project_file(root,fs::u8path(source),
+                            section+".level_manifest",1024*1024),surface.world,err))
+                        fail(label+"."+section+".level_manifest",err.field+": "+err.reason);
+                    if (k!="levels."+surface.world.id) fail_field(section+".level_manifest","level ID mismatch");
+                    surface.units_per_metre=integer(probe,"units_per_metre",section,100,1,10000);
+                    surface.ground_mask=std::uint32_t(integer(probe,"ground_mask",section,0,0,2147483647));
+                    surface.ceiling_mask=std::uint32_t(integer(probe,"ceiling_mask",section,0,0,2147483647));
+                    const auto known=[&](std::uint32_t mask) {
+                        return !mask || std::any_of(surface.world.colliders.begin(),surface.world.colliders.end(),
+                                                   [mask](const auto& item) {return (item.layer_mask&mask)!=0;});
+                    };
+                    if (!(surface.ground_mask || surface.ceiling_mask) ||
+                            !known(surface.ground_mask) || !known(surface.ceiling_mask))
+                        fail_field(section,"requires a nonzero mask matching static colliders");
+                    camera.follow_surface=std::move(surface);
+                }
+                camera.seat_follow=spec;
+            }
+            if (const auto entry=c.find("occlusion");entry!=c.end()) {
+                const auto key=lab+".occlusion";
+                const auto& o=object(entry->second,key);
+                fields(o,key,{"enabled","nodes","heights_cm","fade_percent","fade_ms","restore_ms","release_hold_ms","clearance_cm"});
+                CameraOcclusionConfig spec;
+                spec.enabled=boolean(o,"enabled",key,true);
+                if (spec.enabled && (!camera.seat_follow || camera.seat_follow->seat!=1))
+                    fail_field(key,"camera occlusion requires a local seat-1 follow camera");
+                if (const auto nodes=o.find("nodes");nodes!=o.end()) {
+                    if (!nodes->second.is_array() || nodes->second.as_array().size()>48)
+                        fail_field(key+".nodes","expected zero to 48 unique GLB node names");
+                    for (const auto& value:nodes->second.as_array()) {
+                        auto name=string(value,key+".nodes");
+                        if (name.empty() || name.size()>80 || contains_control(name) ||
+                            std::find(spec.nodes.begin(),spec.nodes.end(),name)!=spec.nodes.end())
+                            fail_field(key+".nodes","invalid or duplicate GLB node name");
+                        spec.nodes.push_back(std::move(name));
+                    }
+                }
+                if (spec.enabled && spec.nodes.empty()) fail_field(key+".nodes","must list at least one occluder node");
+                if (const auto h=o.find("heights_cm");h!=o.end()) {
+                    if (!h->second.is_array() || h->second.as_array().size()!=3)
+                        fail_field(key+".heights_cm","expected three ordered integer heights 0..500cm");
+                    for (size_t i=0;i<spec.heights_cm.size();++i) {
+                        const auto& x=h->second.as_array()[i];
+                        if (!x.is_int() || x.as_int()<0 || x.as_int()>500 ||
+                            (i && x.as_int()<=spec.heights_cm[i-1]))
+                            fail_field(key+".heights_cm","expected three ordered integer heights 0..500cm");
+                        spec.heights_cm[i]=int(x.as_int());
+                    }
+                }
+                spec.fade_percent=integer(o,"fade_percent",key,spec.fade_percent,10,100);
+                spec.fade_ms=integer(o,"fade_ms",key,spec.fade_ms,50,1000);
+                spec.restore_ms=integer(o,"restore_ms",key,spec.restore_ms,50,1000);
+                spec.release_hold_ms=integer(o,"release_hold_ms",key,spec.release_hold_ms,0,500);
+                spec.clearance_cm=integer(o,"clearance_cm",key,spec.clearance_cm,0,100);
+                camera.occlusion=std::move(spec);
+            }
+            l.camera = std::move(camera);
+        }
+        if (const auto env=v.find("environment");env!=v.end()) {
+            l.environment=parse_scene_environment(env->second,k+".environment",object,fields,integer,fail_field,
+                [&](const JsonValue& v,const std::string& key,bool reflection) {
+                    const auto& rel=string(v,key);
+                    if (!rel.starts_with("assets/") || !rel.ends_with(".ktx") || !valid_relative(rel))
+                        fail_field(key,"expected project-relative assets/*.ktx");
+                    const auto context=label+"."+key+" ("+rel+")";
+                    const auto data=read_project_file(root,fs::u8path(rel),context,radiance_asset_max);
+                    RadianceLayout layout;
+                    std::string error;
+                    if (!parse_radiance_ktx(data,reflection,layout,error)) fail(context,error);
+                    return project_file(root,fs::u8path(rel),context);
+                });
+            if (l.environment->pbr && !l.material_overrides.empty())
+                fail_field(k+".material_overrides","Toon-only; author PBR parameters in the level GLB");
+        }
+        if (const auto it = v.find("bgm"); it != v.end()) {
+            l.bgm = string(it->second, k + ".bgm");
+            if (!p.audio.contains(l.bgm)) fail_field(k + ".bgm", "unknown audio cue");
+        }
+        if (const auto it = v.find("bgm_intro"); it != v.end()) {
+            l.bgm_intro = string(it->second,k + ".bgm_intro");
+            if (l.bgm.empty() || !p.audio.contains(l.bgm_intro))
+                fail_field(k + ".bgm_intro","requires a looping bgm and a registered intro cue");
+        }
+    }
+    for (const auto& [key, val] : collection("characters")) {
+        const auto k = "characters." + key;
+        uint32_t id{};
+        const auto end = key.data() + key.size();
+        const auto [ptr, ec] = std::from_chars(key.data(), end, id);
+        if (ec != std::errc{} || ptr != end || id == 0 || key != std::to_string(id))
+            fail_field(k, "expected positive canonical integer ID");
+        const auto& v = object(val, k);
+        auto& c = p.characters[id];
+        model(v, k, c);
+        c.effect_rgb = static_cast<uint32_t>(integer(v, "effect_rgb", k, 0, 0, 0xffffff));
+        if (const auto it = v.find("attachment"); it != v.end()) {
+            const auto label = k + ".attachment";
+            const auto& a = object(it->second, label);
+            AttachmentDefinition def;
+            model(a, label, def);
+            def.socket = string(required(a, "socket", label + "."), label + ".socket");
+            def.pitch_degrees = integer(a,"pitch_degrees",label,0,-180,180);
+            def.grip_percent = integer(a,"grip_percent",label,50,0,100);
+            if (const auto pivot = a.find("use_asset_pivot"); pivot != a.end()) {
+                if (!pivot->second.is_bool()) fail(label,"use_asset_pivot must be a boolean");
+                def.use_asset_pivot = pivot->second.as_bool();
+            }
+            def.trace_pose=boolean(a,"trace_pose",label,false);
+            if (const auto local=a.find("socket_local");local!=a.end()) {
+                const auto path=label+".socket_local";
+                const auto& pose=object(local->second,path);
+                fields(pose,path,{"translation_mm","rotation_ppm","scale_ppm","grip_mm","palm_mm"});
+                waterengine::runner::SocketAttachmentLocal exact;
+                const auto vec=[&](const char* key,auto& out,double factor,int lo,int hi,bool optional) {
+                    const auto v=pose.find(key);
+                    if (v==pose.end() && optional) return;
+                    if (v==pose.end() || !v->second.is_array() || v->second.as_array().size()!=out.size())
+                        fail_field(path+"."+key,"wrong or missing fixed-length integer vector");
+                    const auto& values=v->second.as_array();
+                    for (size_t i=0;i<values.size();++i) {
+                        if (!values[i].is_int() || values[i].as_int()<lo || values[i].as_int()>hi)
+                            fail_field(path+"."+key,"component outside supported range");
+                        out[i]=float(values[i].as_int()*factor);
+                    }
+                };
+                vec("translation_mm",exact.translation,.001,-10000,10000,false);
+                vec("rotation_ppm",exact.rotation,.000001,-1000000,1000000,false);
+                const auto& q=exact.rotation;
+                const auto norm=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+                if (std::abs(norm-1)>0.002) fail_field(path+".rotation_ppm","requires normalized XYZW quaternion");
+                vec("scale_ppm",exact.scale,.000001,1,10000000,true);
+                if (pose.contains("grip_mm") != pose.contains("palm_mm"))
+                    fail_field(path,"grip_mm and palm_mm must appear together");
+                if (pose.contains("grip_mm")) {
+                    exact.grip.emplace(); exact.palm.emplace();
+                    vec("grip_mm",*exact.grip,.001,-10000,10000,false);
+                    vec("palm_mm",*exact.palm,.001,-10000,10000,false);
+                }
+                if (def.yaw_degrees!=0 || def.pitch_degrees!=0 || def.offset_y_cm!=0 || def.scale_percent!=100 ||
+                    def.use_asset_pivot || def.ground_to_bounds || def.grip_percent!=50)
+                    fail_field(path,"remove legacy rotation, auto-grip, scale or pivot offsets when providing exact local TRS");
+                def.socket_local=exact;
+            }
+            c.attachment = def;
+        }
+        if (v.contains("camera_radius_cm"))
+            c.camera_radius_cm = integer(v,"camera_radius_cm",k,100,1,1000);
+        if (const auto at=v.find("preview");at!=v.end()) {
+            const auto lab=k+".preview";
+            const auto& shot=object(at->second,lab);
+            fields(shot,lab,{"yaw_degrees","spin_degrees_per_second","fov_degrees","target_height_percent",
+                             "distance_percent","screen_anchor_percent","animation","loop","show_attachment"});
+            CharacterPreview value;
+            value.yaw_degrees=integer(shot,"yaw_degrees",lab,-14,-360,360);
+            value.spin_degrees_per_second=integer(shot,"spin_degrees_per_second",lab,0,-90,90);
+            value.fov_degrees=integer(shot,"fov_degrees",lab,42,25,75);
+            value.target_height_percent=integer(shot,"target_height_percent",lab,50,25,85);
+            value.distance_percent=integer(shot,"distance_percent",lab,100,70,180);
+            if (shot.contains("screen_anchor_percent"))
+                value.screen_anchor_percent=integer(shot,"screen_anchor_percent",lab,70,30,84);
+            if (const auto anim=shot.find("animation");anim!=shot.end())
+                value.animation=string(anim->second,lab+".animation");
+            value.loop=boolean(shot,"loop",lab,true);
+            value.show_attachment=boolean(shot,"show_attachment",lab,true);
+            c.preview=std::move(value);
+        }
+        if (const auto mapped=v.find("skill_animations");mapped!=v.end()) {
+            const auto field=k+".skill_animations";
+            for (const auto& [number,value]:object(mapped->second,field)) {
+                uint32_t slot=0;
+                const auto end=number.data()+number.size();
+                const auto [at,ec]=std::from_chars(number.data(),end,slot);
+                if (ec!=std::errc{} || at!=end || slot<1 || slot>65535 ||
+                    number!=std::to_string(slot) || c.skill_animations.size()>=64)
+                    fail_field(field+"."+number,"expected one of up to 64 canonical skill IDs in 1..65535");
+                c.skill_animations.emplace(slot,string(value,field+"."+number));
+            }
+        }
+        if (const auto mapped=v.find("skill_feedback");mapped!=v.end()) {
+            const auto field=k+".skill_feedback";
+            for (const auto& [number,value]:object(mapped->second,field)) {
+                uint32_t slot{};
+                const auto end=number.data()+number.size();
+                const auto [at,ec]=std::from_chars(number.data(),end,slot);
+                if (ec!=std::errc{} || at!=end || slot<1 || slot>65535 ||
+                    number!=std::to_string(slot) || c.skill_feedback.size()>=64)
+                    fail_field(field+"."+number,"expected one of up to 64 canonical skill IDs in 1..65535");
+                auto& slot_feedback=c.skill_feedback[slot];
+                read_feedback(value,field+"."+number,[&](unsigned event,auto entry) {
+                    slot_feedback[event]=std::move(entry);
+                });
+            }
+        }
+        if (const auto map=v.find("action_effects");map!=v.end()) {
+            const auto field=k+".action_effects";
+            for (const auto& [number,value]:object(map->second,field)) {
+                uint32_t slot{};
+                const auto end=number.data()+number.size();
+                const auto [at,ec]=std::from_chars(number.data(),end,slot);
+                const auto key=field+"."+number;
+                if (ec!=std::errc{} || at!=end || slot<1 || slot>65535 ||
+                        number!=std::to_string(slot) || c.action_effects.size()>=64)
+                    fail_field(key,"expected one of up to 64 canonical skill IDs in 1..65535");
+                if (!value.is_array() || value.as_array().empty() || value.as_array().size()>4)
+                    fail_field(key,"requires 1..4 effect cues");
+                auto& list=c.action_effects[slot];
+                for (const auto& entry:value.as_array()) {
+                    const auto path=key+"."+std::to_string(list.size());
+                    const auto& cue=object(entry,path);
+                    fields(cue,path,{"effect","start_tick","offset_cm","rotation_ppm","sweep_degrees","scale_percent"});
+                    ActionEffectCue a;
+                    a.effect=string(required(cue,"effect",label+"."+path+"."),path+".effect");
+                    if (!p.effects.contains(a.effect)) fail_field(path+".effect","unregistered effect cue");
+                    a.start_tick=uint32_t(integer(cue,"start_tick",path,0,0,3600));
+                    a.sweep_degrees=integer(cue,"sweep_degrees",path,0,-180,180);
+                    a.scale_percent=integer(cue,"scale_percent",path,100,10,300);
+                    const auto vec=[&](const char* name,auto& out,int limit,double divisor) {
+                        const auto it=cue.find(name);
+                        if (it==cue.end()) return;
+                        const auto section=path+"."+name;
+                        if (!it->second.is_array() || it->second.as_array().size()!=out.size())
+                            fail_field(section,"expected fixed-length integer vector");
+                        const auto& values=it->second.as_array();
+                        for (size_t i=0;i<out.size();++i) {
+                            if (!values[i].is_int() || values[i].as_int() < -limit || values[i].as_int() > limit)
+                                fail_field(section,"component outside supported range");
+                            out[i]=static_cast<std::remove_reference_t<decltype(out[0])>>(values[i].as_int()/divisor);
+                        }
+                    };
+                    vec("offset_cm",a.offset_cm,500,1);
+                    vec("rotation_ppm",a.rotation,1000000,1000000);
+                    const auto& q=a.rotation;
+                    const auto norm=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+                    if (std::abs(norm-1)>0.002f) fail_field(path+".rotation_ppm","requires normalized XYZW quaternion");
+                    list.push_back(std::move(a));
+                }
+            }
+        }
+        if (const auto map=v.find("projectile_effects");map!=v.end()) {
+            const auto field=k+".projectile_effects";
+            for (const auto& [number,value]:object(map->second,field)) {
+                uint32_t slot{};
+                const auto end=number.data()+number.size();
+                const auto [at,ec]=std::from_chars(number.data(),end,slot);
+                const auto tag=field+"."+number;
+                if (ec!=std::errc{} || at!=end || slot<1 || slot>65535 ||
+                        number!=std::to_string(slot) || c.projectile_effects.size()>=64)
+                    fail_field(tag,"expected one of up to 64 canonical skill IDs in 1..65535");
+                const auto& f=object(value,tag);
+                fields(f,tag,{"atlas","width_cm","height_cm","pivot_y_cm","frames","ticks_per_frame",
+                              "roll_per_second","align_velocity"});
+                ProjectileVisual sprite;
+                sprite.width_cm=integer(f,"width_cm",tag,200,15,650);
+                sprite.height_cm=integer(f,"height_cm",tag,140,15,650);
+                sprite.pivot_y_cm=integer(f,"pivot_y_cm",tag,0,-250,250);
+                sprite.frames=integer(f,"frames",tag,1,1,8);
+                sprite.ticks_per_frame=integer(f,"ticks_per_frame",tag,3,1,120);
+                sprite.roll_per_second=integer(f,"roll_per_second",tag,0,-720,720);
+                sprite.align_velocity=boolean(f,"align_velocity",tag,false);
+                const auto& entry=required(f,"atlas",label+"."+tag+".");
+                const auto& name=string(entry,tag+".atlas");
+                if (!name.starts_with("assets/")) fail_field(tag+".atlas","expected a PNG in project assets/");
+                const auto path=asset(entry,tag+".atlas",".png");
+                const auto bytes=read_project_file(root,fs::u8path(name),label+"."+tag+".atlas",projectile_atlas_max_bytes);
+                const auto size=projectile_atlas_size(bytes);
+                if (!size.w || size.w%sprite.frames || size.w/sprite.frames<8 || size.w/sprite.frames>256)
+                    fail_field(tag+".atlas","requires a bounded RGBA8 PNG with one horizontal row of whole frames");
+                auto existing=p.projectile_atlases.find(path);
+                if (existing==p.projectile_atlases.end()) {
+                    if (p.projectile_atlases.size()>=projectile_atlas_max_slots)
+                        fail_field(tag+".atlas","at most 15 different projectile atlases");
+                    const auto id=uint16_t(p.projectile_atlases.size()+1);
+                    existing=p.projectile_atlases.emplace(path,id).first;
+                }
+                sprite.texture=existing->second;
+                sprite.atlas_width=uint16_t(size.w);
+                c.projectile_effects.emplace(slot,sprite);
+            }
+        }
+        c.action_effects_authority=boolean(v,"action_effects_authority",k,false);
+        if (c.action_effects_authority && c.action_effects.empty())
+            fail_field(k+".action_effects_authority","requires authored action_effects");
+        if (const auto map=v.find("locomotion_animations");map!=v.end()) {
+            const auto field=k+".locomotion_animations";
+            for (const auto& [entry,value]:object(map->second,field)) {
+                const auto found=std::find(std::next(locomotion_keys.begin()),locomotion_keys.end(),entry);
+                if (found==locomotion_keys.end()) fail_field(field+"."+entry,"invalid locomotion state");
+                const auto& clip=string(value,field+"."+entry);
+                if (clip.empty() || clip.size()>128 || contains_control(clip))
+                    fail_field(field+"."+entry,"expected a GLB clip name of 1..128 bytes");
+                c.locomotion_animations[size_t(found-locomotion_keys.begin())]=clip;
+            }
+        }
+        const auto& anims = object(required(v, "animations", label + "." + k + "."), k + ".animations");
+        for (size_t i = 0; i < animation_keys.size(); ++i) {
+            const auto* name = animation_keys[i];
+            if (const auto it = anims.find(name); it != anims.end())
+                c.animations[i] = string(it->second, k + ".animations." + name);
+            else if (i <= WE_POSE_KO)
+                fail_field(k + ".animations." + name, "required animation missing");
+        }
+        if (const auto playback = v.find("animation_playback"); playback != v.end()) {
+            const auto lab = k + ".animation_playback";
+            for (const auto& [name, data] : object(playback->second,lab)) {
+                const auto found = std::find(animation_keys.begin(),animation_keys.end(),name);
+                if (found == animation_keys.end()) fail_field(lab + "." + name,"unknown pose slot");
+                const auto slot = size_t(found - animation_keys.begin());
+                if (c.animations[slot].empty()) fail_field(lab + "." + name,"pose slot has no mapped clip");
+                const auto& s = object(data,lab + "." + name);
+                const auto key = lab + "." + name;
+                fields(s,key,{"start_percent","finish_percent","speed_percent","fade_ms","loop"});
+                AnimationPlayback x;
+                const auto start = integer(s,"start_percent",key,0,0,99);
+                const auto finish = integer(s,"finish_percent",key,100,start+1,100);
+                x.start = start * .01f; x.finish = finish * .01f;
+                x.speed = integer(s,"speed_percent",key,100,10,400) * .01f;
+                x.fade_ms = integer(s,"fade_ms",key,65,0,1000);
+                x.loop = boolean(s,"loop",key,slot == WE_POSE_IDLE || slot == WE_POSE_WALK);
+                c.animation_playback[slot] = x;
+            }
+        }
+    }
+    if (native_assets && !initial_level.empty() && !p.levels.contains(initial_level))
+        fail_field("levels." + initial_level, "default level missing");
+    if (native_assets && !p.characters.contains(1)) fail_field("characters.1", "default character missing");
+    return p;
+}
+
+// Runtimes are not allowed to traverse author paths from inside native plugins.
+std::string cook_catalog(const fs::path& root, const Game& game) {
+    if (game.catalog.empty()) return {};
+    const auto text = read_project_file(root, fs::u8path(game.catalog), game.catalog, 32 * 1024);
+    JsonValue value;
+    std::string field, why;
+    if (!waterengine::config::parse_strict_json(text, value, field, why) || !value.is_object())
+        fail(game.catalog + " " + field, "invalid content index: " + why);
+    const auto& o = value.as_object();
+    const auto& schema = required(o, "schema", game.catalog + ".");
+    const auto& chars = required(o, "characters", game.catalog + ".");
+    if (o.size() != 2 || !schema.is_int() || schema.as_int() != 1 || !chars.is_array() ||
+        chars.as_array().empty() || chars.as_array().size() > 16)
+        fail(game.catalog, "expected schema 1 and 1..16 character JSON paths");
+    std::string pack = "{\"schema\":1,\"characters\":[";
+    for (const auto& v : chars.as_array()) {
+        if (!v.is_string() || v.as_string().size() > 256 || contains_control(v.as_string()) ||
+            !valid_relative(v.as_string()) || !v.as_string().ends_with(".json"))
+            fail(game.catalog + ".characters", "invalid character JSON path");
+        const auto& path = v.as_string();
+        const auto role = read_project_file(root, fs::u8path(path), path, 16 * 1024);
+        JsonValue role_json;
+        if (!waterengine::config::parse_strict_json(role, role_json, field, why) || !role_json.is_object())
+            fail(path + " " + field, "invalid character JSON: " + why);
+        if (pack.back() != '[') pack += ',';
+        pack += role;
+        if (pack.size() > 65530) fail(game.catalog, "packed content exceeds 64 KiB");
+    }
+    return pack + "]}";
+}
+
+std::string cook(const fs::path& root, const Game& game) {
+    if (game.recipe_script.empty()) return {};
+    const auto text = read_project_file(root, fs::u8path(game.recipe_data), game.recipe_data, 1024 * 1024);
+    JsonValue value;
+    std::string field, reason;
+    if (!waterengine::config::parse_strict_json(text, value, field, reason)) {
+        fail(game.recipe_data + " " + field, reason);
+    }
+    const auto source = read_project_file(root, fs::u8path(game.recipe_script), game.recipe_script, 64 * 1024);
+    return waterengine::runner::compile_content_recipe(game.recipe_script, source, value);
+}
+
+#ifdef WATERENGINE_RUNNER_DESKTOP
+std::vector<desktop::RunnerReplayPointer> read_pointer_fixture(const fs::path& path,size_t steps) {
+    std::error_code ec;
+    const auto size=fs::file_size(path,ec);
+    if (ec || size>64*1024) fail("--capture-ui-input","unreadable fixture or exceeds 64 KiB");
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input,line) || (line!="WE_UI_POINTER_1" && line!="WE_UI_POINTER_1\r"))
+        fail("--capture-ui-input","expected WE_UI_POINTER_1 header");
+    std::vector<desktop::RunnerReplayPointer> result;
+    while (std::getline(input,line)) {
+        if (line.empty() || line=="\r") continue;
+        std::istringstream row(line);
+        desktop::RunnerReplayPointer point;
+        std::string action, extra;
+        if (!(row>>point.step>>action>>point.x>>point.y) || point.x>10000 || point.y>10000 ||
+            point.step>=steps || result.size()>=512 || (!result.empty() && point.step<result.back().step))
+            fail("--capture-ui-input","invalid or unsorted input row");
+        using Kind=desktop::RunnerReplayPointer::Kind;
+        if (action=="move") point.kind=Kind::move;
+        else if (action=="down") point.kind=Kind::down;
+        else if (action=="up") point.kind=Kind::up;
+        else if (action=="touch_down") point.kind=Kind::touch_down;
+        else if (action=="touch_move") point.kind=Kind::touch_move;
+        else if (action=="touch_up") point.kind=Kind::touch_up;
+        else if (action=="key_up") point.kind=Kind::key_up;
+        else if (action=="key_down") point.kind=Kind::key_down;
+        else if (action=="key_left") point.kind=Kind::key_left;
+        else if (action=="key_right") point.kind=Kind::key_right;
+        else if (action=="key_tab") point.kind=Kind::key_tab;
+        else if (action=="key_confirm") point.kind=Kind::key_confirm;
+        else if (action=="wheel") {
+            point.kind=Kind::wheel;
+            if (!(row>>point.wheel_y)) fail("--capture-ui-input","wheel needs vertical delta");
+            row>>std::ws;
+            if (!row.eof() && !(row>>point.wheel_x)) fail("--capture-ui-input","invalid horizontal wheel delta");
+            if (!std::isfinite(point.wheel_y) || !std::isfinite(point.wheel_x) ||
+                std::max(std::abs(point.wheel_y),std::abs(point.wheel_x))>100)
+                fail("--capture-ui-input","wheel delta outside supported range");
+        } else fail("--capture-ui-input","unknown pointer, wheel, touch, or key action");
+        if(point.kind==Kind::touch_down || point.kind==Kind::touch_move || point.kind==Kind::touch_up){
+            row>>std::ws;
+            if(!row.eof() && (!(row>>point.finger) || point.finger<1 || point.finger>8))
+                fail("--capture-ui-input","optional touch finger must be 1..8");
+        }
+        if (row>>extra) fail("--capture-ui-input","unexpected input fields");
+        result.push_back(point);
+    }
+    return result;
+}
+std::vector<desktop::RunnerPhysicalEvent> read_physical_fixture(const fs::path& path,size_t steps) {
+    std::error_code ec;
+    if (fs::file_size(path,ec)>64*1024 || ec) fail("--capture-physical-input","unreadable fixture or exceeds 64 KiB");
+    std::ifstream in(path);
+    std::string line;
+    if (!std::getline(in,line) || (line!="WE_PHYSICAL_INPUT_1" && line!="WE_PHYSICAL_INPUT_1\r"))
+        fail("--capture-physical-input","expected WE_PHYSICAL_INPUT_1 header");
+    std::vector<desktop::RunnerPhysicalEvent> result;
+    using Event=desktop::RunnerPhysicalEvent;
+    while (std::getline(in,line)) {
+        if (line.empty() || line=="\r") continue;
+        std::istringstream row(line);
+        row.imbue(std::locale::classic());
+        Event item;
+        std::string action,extra;
+        if (!(row>>item.step>>action) || item.step>=steps || result.size()>=1024 ||
+            (!result.empty() && result.back().step>item.step)) fail("--capture-physical-input","invalid or unsorted step");
+        if (action=="down" || action=="up") {
+            item.kind=action=="down" ? Event::Kind::press : Event::Kind::release;
+            if (!(row>>std::quoted(item.key)) || item.key.empty() || item.key.size()>36 || contains_control(item.key))
+                fail("--capture-physical-input","expected a valid physical key name");
+            row>>std::ws;
+            if (!row.eof() && (!(row>>item.x>>item.y) || !std::isfinite(item.x) || !std::isfinite(item.y) ||
+                item.x<0 || item.y<0 || item.x>10000 || item.y>10000))
+                fail("--capture-physical-input","optional mouse coordinates must be 0..10000");
+        } else if (action=="look") {
+            item.kind=Event::Kind::look;
+            if (!(row>>item.x>>item.y) || !std::isfinite(item.x) || !std::isfinite(item.y) ||
+                std::max(std::abs(item.x),std::abs(item.y))>2000) fail("--capture-physical-input","invalid look delta");
+        } else if (action=="wheel") {
+            item.kind=Event::Kind::wheel;
+            if (!(row>>item.y) || !std::isfinite(item.y) || std::abs(item.y)>100)
+                fail("--capture-physical-input","invalid wheel value");
+            row>>std::ws;
+            if (!row.eof() && (!(row>>item.wheel_pos[0]>>item.wheel_pos[1]) ||
+                !std::isfinite(item.wheel_pos[0]) || !std::isfinite(item.wheel_pos[1]) ||
+                std::min(item.wheel_pos[0],item.wheel_pos[1])<0 ||
+                std::max(item.wheel_pos[0],item.wheel_pos[1])>10000))
+                fail("--capture-physical-input","optional wheel coordinates must be 0..10000");
+        } else fail("--capture-physical-input","expected down/up/look/wheel");
+        if (row>>extra) fail("--capture-physical-input","unexpected input fields");
+        result.push_back(std::move(item));
+    }
+    if (result.empty()) fail("--capture-physical-input","fixture contains no inputs");
+    return result;
+}
+#endif
+
+void usage() {
+    std::cout << "Usage: waterengine_runner --game <directory> [--native] [--headless [--ticks N | --replay <file>] | --desktop-replay <file> [--replay-roster <p1> <p2>] | --desktop-flow-replay <file>] [--capture-replay <empty-dir> [--capture-from-step N] [--capture-count N] [--capture-audio] [--capture-ui-input <file>] [--capture-physical-input <file>]] [--frame-timing <new.csv> | --paced-fps-replay] [--mobile-touch-preview] [--local-direct-ui | --direct-match host|join <port> <session-key> <p1> <p2> | --peer-relay host|join <identity> <build-tag-hex> <p1> <p2>]\n";
+}
+
+void trace(const we_match_frame_v1& frame) {
+    std::cout << "MATCH_TRACE round=" << frame.round << " tick=" << frame.tick
+              << " phase=" << frame.phase << " state=" << frame.state_digest
+              << " events=" << frame.event_digest << '\n';
+}
+
+int run(const std::vector<fs::path>& args) {
+    if (args.size() == 1 && args[0] == "--help") { usage(); return 0; }
+    if (args.size() == 1 && args[0] == "--version") { std::cout << waterengine::version() << '\n'; return 0; }
+    if (args.size() == 1 && args[0] == "--build-info") {
+        std::cout << "WATERENGINE_RUNNER version=" << waterengine::version()
+                  << " presentation=3d-fit-v1,environment-v1,playback-v1,effects-v1,canvas-image-v1,lua-flow-v1,replay-wav-v1,pointer-fixture-v1,preview-v1,round-reset-v1,audio-bus-v1,scroll-input-v1,confirmed-fx-v2,scroll-focus-guard-v1,cue-clock-v1,preview-vfx-v1,confirmed-position-v1,skill-feedback-v1,replay-frame-timing-v1,desktop-controls-v1,seat-follow-v1,socket-local-v1,desktop-ui-policy-v1,read-motion-v1,viewport-scrim-v1,direction-buttons-v1,action-age-v1,scene-atmosphere-v1,toon-slot-overrides-v1,scene-pbr-v1,level-preview-camera-v1,scene-radiance-ktx-v1,frame-rate-overlay-v1,level-ambient-animation-v1,local-direct-ui-v1,direct-startup-sample-v1,peer-relay-v1,mobile-touch-preview-v1,lua-authoritative-motion-v1" << '\n';
+        return 0;
+    }
+    if (args.size() < 2 || args[0] != "--game") { usage(); return 2; }
+    bool headless = false, smoke = false, enable_native = false, explicit_ticks = false, visual_replay = false;
+    bool verify_install = false, visual_flow_replay = false, paced_fps_replay=false, mobile_touch_preview=false;
+    bool explicit_capture_start = false, explicit_capture_count = false, capture_audio = false;
+    unsigned capture_start = 0, capture_count = 10000;
+    unsigned ticks = 1;
+    fs::path replay_path, flow_replay_path, save_dir, capture_path, pointer_path, timing_path, physical_path;
+    std::optional<std::array<uint32_t, 2>> replay_roster, direct_roster;
+    std::optional<we_match_direct_options_v1> direct;
+    std::optional<we_match_peer_relay_options_v1> relay;
+    std::optional<uint32_t> direct_delay, direct_hp;
+    bool direct_no_startup=false, direct_ui=false;
+    const auto direct_number=[](const fs::path& path,const char* field,uint32_t lo,uint32_t hi) {
+        const auto s=path.string();
+        uint32_t out{};
+        const auto [last,ec]=std::from_chars(s.data(),s.data()+s.size(),out);
+        if (ec!=std::errc{} || last!=s.data()+s.size() || out<lo || out>hi)
+            fail(field,"invalid or out-of-range direct match number");
+        return out;
+    };
+    const auto character_id = [](const fs::path& value) {
+        const auto s = value.string();
+        uint32_t out = 0;
+        const auto [last, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+        if (ec != std::errc{} || last != s.data() + s.size() || out == 0)
+            fail("--replay-roster", "expected two positive character IDs");
+        return out;
+    };
+    const auto capture_number = [](const fs::path& value, std::string_view field, unsigned minimum) {
+        const auto s = value.string();
+        unsigned out = 0;
+        const auto [last, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+        if (ec != std::errc{} || last != s.data() + s.size() || out < minimum || out > 10000)
+            fail(std::string(field), "capture value is outside the supported range");
+        return out;
+    };
+    for (size_t i = 2; i < args.size(); ++i) {
+        const auto& option = args[i];
+        if (option == "--headless" && !headless) headless = true;
+        else if (option == "--desktop-smoke" && !smoke) smoke = true;
+        else if (option == "--native" && !enable_native) enable_native = true;
+        else if (option == "--verify-install" && !verify_install) verify_install = true;
+        else if (option == "--paced-fps-replay" && !paced_fps_replay) paced_fps_replay=true;
+        else if (option=="--local-direct-ui" && !direct_ui) direct_ui=true;
+        else if (option=="--peer-relay" && !relay && i+5<args.size()) {
+            const auto role=args[++i];
+            const auto str64=[](const fs::path& raw,int base) {
+                const auto value=raw.string(); uint64_t number{};
+                const auto [end,err]=std::from_chars(value.data(),value.data()+value.size(),number,base);
+                if (err!=std::errc{} || end!=value.data()+value.size() || !number || (base==16 && value.size()!=16))
+                    fail("--peer-relay","invalid peer identity/build tag");
+                return number;
+            };
+            if (role!="host" && role!="join") fail("--peer-relay","expected host or join");
+            const auto who=str64(args[++i],10), build=str64(args[++i],16);
+            const auto first=direct_number(args[++i],"relay P1",1,65535), second=direct_number(args[++i],"relay P2",1,65535);
+            relay=we_match_peer_relay_options_v1{sizeof(we_match_peer_relay_options_v1),
+                uint32_t(role=="host"?WE_DIRECT_HOST:WE_DIRECT_JOIN),7,0,who,build};
+            direct_roster=std::array{first,second};
+        }
+        else if (option=="--direct-match" && !direct && i+5<args.size()) {
+            const auto role=args[++i];
+            if (role!="host" && role!="join") fail("--direct-match","expected host or join");
+            const auto port=direct_number(args[++i],"direct port",1024,65535);
+            const auto code=direct_number(args[++i],"direct room code",1,999999999);
+            const auto first=direct_number(args[++i],"direct P1",1,65535);
+            const auto second=direct_number(args[++i],"direct P2",1,65535);
+            direct=we_match_direct_options_v1{sizeof(we_match_direct_options_v1),
+                uint32_t(role=="host"?WE_DIRECT_HOST:WE_DIRECT_JOIN),port,code,0,0};
+            direct_roster=std::array{first,second};
+        } else if (option=="--direct-test-delay-ms" && !direct_delay && i+1<args.size()) {
+            direct_delay=direct_number(args[++i],"direct test delay",0,250);
+        } else if (option=="--direct-test-no-startup" && !direct_no_startup) {
+            direct_no_startup=true;
+        } else if (option=="--direct-test-start-hp" && !direct_hp && i+1<args.size()) {
+            direct_hp=direct_number(args[++i],"direct test HP",100,100000);
+        }
+        else if (option == "--mobile-touch-preview" && !mobile_touch_preview) mobile_touch_preview = true;
+        else if (option == "--capture-audio" && !capture_audio) capture_audio = true;
+        else if (option == "--capture-physical-input" && physical_path.empty() && i+1<args.size()) {
+            physical_path=args[++i];
+            if (physical_path.empty()) fail("--capture-physical-input","expected an input file");
+        }
+        else if (option == "--capture-ui-input" && pointer_path.empty() && i+1<args.size()) {
+            pointer_path=args[++i];
+            if (pointer_path.empty()) fail("--capture-ui-input","expected an input file");
+        }
+        else if (option == "--capture-from-step" && !explicit_capture_start && i + 1 < args.size()) {
+            explicit_capture_start = true;
+            capture_start = capture_number(args[++i], "--capture-from-step", 0);
+        } else if (option == "--capture-count" && !explicit_capture_count && i + 1 < args.size()) {
+            explicit_capture_count = true;
+            capture_count = capture_number(args[++i], "--capture-count", 1);
+        } else if (option == "--capture-replay" && capture_path.empty() && i + 1 < args.size()) {
+            capture_path = args[++i];
+            if (capture_path.empty()) fail("--capture-replay", "expected an empty existing output directory");
+        } else if (option == "--frame-timing" && timing_path.empty() && i+1 < args.size()) {
+            timing_path=args[++i];
+            if (timing_path.empty()) fail("--frame-timing","expected a new CSV path");
+        } else if (option == "--replay-roster" && !replay_roster && i + 2 < args.size()) {
+            const auto a = character_id(args[++i]);
+            const auto b = character_id(args[++i]);
+            replay_roster = std::array{a, b};
+        }
+        else if ((option == "--flow-replay" || option == "--desktop-flow-replay") &&
+                 flow_replay_path.empty() && i + 1 < args.size()) {
+            visual_flow_replay = option == "--desktop-flow-replay";
+            flow_replay_path = args[++i];
+            if (flow_replay_path.empty()) fail("--flow-replay", "expected a replay path");
+        } else if (option == "--save-dir" && save_dir.empty() && i + 1 < args.size()) {
+            save_dir = args[++i];
+            if (save_dir.empty()) fail("--save-dir", "expected a directory");
+        } else if ((option == "--replay" || option == "--desktop-replay") &&
+                 replay_path.empty() && i + 1 < args.size()) {
+            visual_replay = option == "--desktop-replay";
+            replay_path = args[++i];
+            if (replay_path.empty()) fail("--replay", "expected an input file");
+        } else if (option == "--ticks" && !explicit_ticks && i + 1 < args.size()) {
+            explicit_ticks = true;
+            const auto s = args[++i].u8string();
+            const auto* first = reinterpret_cast<const char*>(s.data());
+            const auto* last = first + s.size();
+            const auto [end, error] = std::from_chars(first, last, ticks);
+            if (error != std::errc{} || end != last || ticks < 1 || ticks > 10000) fail("--ticks", "expected 1..10000");
+        } else {
+            usage();
+            return 2;
+        }
+    }
+    if (direct_ui && (direct || relay || !enable_native || smoke || verify_install || !replay_path.empty() ||
+                    (headless && flow_replay_path.empty()))) fail("--local-direct-ui","requires native flow on a standalone desktop or flow replay");
+#ifndef _WIN32
+    if (direct_ui || relay) fail("peer relay","requires Windows");
+#endif
+    if ((direct_delay || direct_hp || direct_no_startup) && ((!direct && !direct_ui) || flow_replay_path.empty()))
+        fail("--direct-test","only available with a direct flow replay");
+    if (direct) {
+#ifndef _WIN32
+        fail("--direct-match","requires the Windows loopback provider");
+#endif
+        if (!enable_native || save_dir.empty() || smoke || verify_install || !replay_path.empty() ||
+            (headless && flow_replay_path.empty()))
+            fail("--direct-match","requires --native and an isolated --save-dir; use flow replay for headless");
+        direct->test_delay_ms=direct_delay.value_or(0);
+    }
+    if (relay && (direct || direct_ui || !enable_native || save_dir.empty() || smoke || verify_install || headless ||
+                  !replay_path.empty() || !flow_replay_path.empty() || direct_delay || direct_hp || direct_no_startup))
+        fail("--peer-relay","requires a standalone authorized Windows launch with a separate save directory; QA timings cannot be used");
+    if (paced_fps_replay && (!visual_flow_replay || !capture_path.empty() || !timing_path.empty() || smoke || headless))
+        fail("--paced-fps-replay","requires desktop flow replay without smoke, capture or frame-timing");
+    if ((headless && smoke) || (explicit_ticks && !headless) ||
+        (!capture_path.empty() && !visual_replay && !visual_flow_replay) ||
+        ((explicit_capture_start || explicit_capture_count || capture_audio) && capture_path.empty()) ||
+        (!pointer_path.empty() && (!visual_flow_replay || capture_path.empty())) ||
+        (!physical_path.empty() && (!visual_flow_replay || !enable_native || capture_path.empty())) ||
+        (!timing_path.empty() && ((!visual_replay && !visual_flow_replay) || !capture_path.empty())) ||
+        (replay_roster && replay_path.empty()) ||
+        (!flow_replay_path.empty() && (visual_flow_replay == headless ||
+            smoke || explicit_ticks || !replay_path.empty())) ||
+        (!replay_path.empty() && (!enable_native || explicit_ticks || smoke || visual_replay == headless))) {
+        usage();
+        return 2;
+    }
+
+    std::error_code ec;
+    if (!capture_path.empty()) std::cout << std::unitbuf;
+    const auto root = fs::canonical(args[1], ec);
+    if (ec || !fs::is_directory(root, ec)) fail("--game", "expected an existing project directory");
+    const auto game = parse_game(read_project_file(root, "game.json", "game.json", 64 * 1024));
+    std::unique_ptr<waterengine::runner::NativeMatch> match;
+    std::string level, recipe;
+    we_match_frame_v1 presented{};
+    const auto presentation = game.presentation.empty() ? std::nullopt :
+        std::optional{read_presentation(root,game.presentation,game.level,enable_native)};
+    waterengine::runner::VisualSelection visuals{game.level};
+    const bool use_flow = !verify_install && replay_path.empty() && !game.flow.empty();
+    if (!flow_replay_path.empty() && !use_flow) fail("--flow-replay", "requires game.json.flow_script");
+    if ((direct || direct_ui || relay) && (!use_flow || !presentation)) fail("direct match","requires authored flow and presentation");
+    visuals.active = enable_native && !use_flow;
+    const auto create = [&](std::string_view content, std::string_view arena,
+                            const we_match_launch_v1* launch = nullptr) {
+        const we_match_setup_v1 setup{42, 0, arena.data(), static_cast<uint32_t>(arena.size())};
+        return std::make_unique<waterengine::runner::NativeMatch>(game.module, setup, content, launch);
+    };
+    const bool draw_melee=!headless && presentation &&
+        std::any_of(presentation->characters.begin(),presentation->characters.end(),
+                    [](const auto& it){return it.second.action_effects_authority;});
+    const bool draw_projectiles=!headless && presentation && !presentation->projectile_atlases.empty();
+    const auto refresh_presentation = [&] {
+        if (match && (!headless || use_flow)) {
+            visuals.pose = match->visual();
+            visuals.confirmed = match->presentation();
+            visuals.motion = match->motion();
+            if (draw_melee) visuals.melee = match->melee();
+            if (draw_projectiles) visuals.projectiles = match->projectiles();
+        } else {
+            visuals.pose.reset();
+            visuals.confirmed.reset();
+            visuals.motion.reset();
+            visuals.melee.reset();
+            visuals.projectiles.reset();
+        }
+    };
+    if (enable_native) {
+        if (game.module.empty() || game.level.empty()) fail("--native", "game.json must declare match_module and default_level");
+        const auto relative = "data/levels/" + game.level + ".json";
+        level = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+        recipe = cook(root, game);
+        if (!use_flow) {
+            if (replay_roster) {
+                visuals.roster = *replay_roster;
+                if (visual_replay && presentation &&
+                    (!presentation->characters.contains((*replay_roster)[0]) ||
+                     !presentation->characters.contains((*replay_roster)[1])))
+                    fail("--replay-roster", "character ID not present in manifest");
+                const auto catalog = cook_catalog(root, game);
+                const we_match_launch_v1 launch{sizeof(we_match_launch_v1), {(*replay_roster)[0], (*replay_roster)[1]},
+                    1, 3, catalog.empty() ? nullptr : catalog.data(), static_cast<uint32_t>(catalog.size())};
+                match = create(recipe, level, &launch);
+            } else match = create(recipe, level);
+            presented = match->frame();
+            refresh_presentation();
+            if (verify_install && !game.flow.empty()) {
+                const auto catalog = cook_catalog(root, game);
+                const we_match_launch_v1 launch{sizeof(we_match_launch_v1), {1, 1}, 1, 3,
+                    catalog.empty() ? nullptr : catalog.data(), static_cast<uint32_t>(catalog.size())};
+                const auto configured = create(recipe, level, &launch);
+                std::cout << "WATERENGINE_CONFIGURED_MATCH_OK abi=1" << '\n';
+            }
+        }
+        std::cout << "WATERENGINE_NATIVE_OK module=" << game.module << " level=" << game.level << '\n';
+    }
+    waterengine::script::LuaHost host;
+    if (presentation) for (const auto& [id,_] : presentation->ui_images) host.register_ui_image(id);
+    const auto root_utf8 = root.u8string();
+    host.set_data_root(std::string(root_utf8.begin(), root_utf8.end()));
+    if (use_flow) {
+        if (save_dir.empty()) {
+#ifdef _WIN32
+            if (const auto* base = _wgetenv(L"LOCALAPPDATA"); base && *base) save_dir = fs::path(base);
+#else
+            if (const auto* base = std::getenv("XDG_DATA_HOME"); base && *base) save_dir = fs::path(base);
+            else if (const auto* home = std::getenv("HOME"); home && *home) save_dir = fs::path(home) / ".local/share";
+#endif
+            if (!save_dir.empty()) save_dir /= fs::path("WaterEngine") / game.id;
+        }
+        if (!save_dir.empty()) {
+            const auto save_utf8 = fs::absolute(save_dir).u8string();
+            host.set_save_root(std::string(save_utf8.begin(), save_utf8.end()));
+        }
+    }
+    const auto source = read_project_file(root, fs::u8path(game.entry), "entry_script " + game.entry, 1024 * 1024);
+    auto result = host.load_chunk(game.entry, source);
+    if (!result.ok) fail(game.entry, result.error);
+    if (use_flow || (verify_install && !game.flow.empty())) {
+        result = host.load_chunk(game.flow, read_project_file(root, fs::u8path(game.flow), game.flow, 1024 * 1024));
+        if (!result.ok) fail(game.flow, result.error);
+    }
+    waterengine::config::SimSummary summary{};
+    summary.rules_version = 1;
+    summary.p1_hp = summary.p1_max_hp = summary.p2_hp = summary.p2_max_hp = 100;
+    const auto hud = [&] {
+        if (match) {
+            presented = match->frame();
+            refresh_presentation();
+            const auto& frame = presented;
+            summary.rules_version = static_cast<uint16_t>(frame.rules_version);
+            summary.tick = frame.tick;
+            summary.p1_hp = frame.hp[0];
+            summary.p1_max_hp = frame.max_hp[0];
+            summary.p2_hp = frame.hp[1];
+            summary.p2_max_hp = frame.max_hp[1];
+            summary.p1_mana = frame.mana[0];
+            result = host.eval_hud(summary, false, 0, false);
+        } else {
+            ++summary.tick;
+            result = host.eval_summary(summary);
+        }
+        if (!result.ok) fail(game.entry + " at tick " + std::to_string(summary.tick), result.error);
+        if (result.prompt) std::cout << *result.prompt << '\n';
+        if (!host.pending_level_id().empty()) {
+            const auto request = host.pending_level_id();
+            host.clear_pending_level_id();
+            if (!use_flow && !headless && presentation && match && request != visuals.level) {
+                if (!valid_id(request) || !presentation->levels.contains(request))
+                    fail("load_level " + request, "level is not registered in presentation");
+                const auto relative = "data/levels/" + request + ".json";
+                auto next = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+                auto candidate = create(recipe, next);
+                match = std::move(candidate);
+                level = std::move(next);
+                visuals.level = request;
+                ++visuals.generation;
+                presented = match->frame();
+                refresh_presentation();
+            }
+            std::cout << "LEVEL_REQUEST " << request << '\n';
+        }
+        host.clear_emitted_hints();
+        if (headless || !presentation) {
+            host.clear_audio_cues();
+            host.clear_anim_cues();
+        }
+        if (headless || !presentation) {
+            host.clear_camera_cue();
+            host.clear_vfx_spawns();
+        }
+    };
+    const auto step = [&](const we_match_input_v1& player, bool restart) {
+        if (match) {
+            if (restart) {
+                try {
+                    auto candidate = cook(root, game);
+                    if (candidate == recipe) match->restart();
+                    else {
+                        auto replacement = create(candidate, level);
+                        ++visuals.generation;
+                        match = std::move(replacement);
+                        recipe = std::move(candidate);
+                        std::cout << "MATCH_RECIPE_APPLIED new_session=1\n";
+                    }
+                } catch (const std::exception& e) {
+                    std::cerr << "MATCH_RECIPE_RELOAD_REJECTED " << e.what() << '\n';
+                }
+            } else match->step(player);
+        }
+        hud();
+    };
+    using waterengine::script::RunnerInput;
+    using waterengine::script::RunnerRequest;
+    using waterengine::script::RunnerState;
+#ifdef WATERENGINE_RUNNER_DESKTOP
+    desktop::RunnerScreenPlayers screen;
+#endif
+    RunnerState flow_state;
+    flow_state.level_id = game.level;
+    flow_state.direct_available=direct_ui;
+    uint32_t reported_direct_phase=0, reported_direct_tick=0;
+    const auto direct_us=[] {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    const auto begin_direct=[&](const we_match_direct_options_v1* options,std::array<uint32_t,2> seats,
+                                  const std::string& level_id,std::string next_level,std::string next_recipe,
+                                  const we_match_peer_relay_options_v1* external=nullptr) {
+        if (!presentation || !presentation->levels.contains(level_id) ||
+            !presentation->characters.contains(seats[0]) || !presentation->characters.contains(seats[1]))
+            fail("direct match","character or stage missing from presentation");
+        const auto catalog=cook_catalog(root,game);
+        const we_match_launch_v1 launch{sizeof(we_match_launch_v1),{seats[0],seats[1]},1,3,
+            catalog.empty()?nullptr:catalog.data(),static_cast<uint32_t>(catalog.size())};
+        const we_match_setup_v1 setup{42,direct_hp.value_or(0),next_level.data(),static_cast<uint32_t>(next_level.size())};
+        auto created=std::make_unique<waterengine::runner::NativeMatch>(game.module,setup,next_recipe,&launch,options,external);
+        const auto status=created->direct();
+        if (!status) fail("direct match","invalid provider state");
+        match=std::move(created);
+        level=std::move(next_level); recipe=std::move(next_recipe);
+        flow_state.mode=external?"peer_relay":"direct";
+        flow_state.level_id=level_id; flow_state.paused=false;
+        visuals.level=level_id;
+        visuals.direct_startup.reset();
+        reported_direct_phase=reported_direct_tick=0;
+        flow_state.p1=seats[0]; flow_state.p2=seats[1];
+        visuals.roster=seats; visuals.direct_seat=status->local_seat;
+        visuals.active=true; ++visuals.generation;
+        presented=match->frame(); refresh_presentation();
+        std::cout << "RUNNER_DIRECT_OPEN seat=" << status->local_seat << " roster=" << seats[0] << '/' << seats[1]
+                  << (external ? " provider=peer_relay virtual_port=" : " endpoint=127.0.0.1:")
+                  << (external ? external->virtual_port : options->port) << '\n';
+    };
+    if (direct || relay) begin_direct(direct?&*direct:nullptr,*direct_roster,game.level,level,recipe,relay?&*relay:nullptr);
+    const auto flow_step = [&](const we_match_input_v1& player, const RunnerInput& ui) {
+        if (match) {
+#ifdef WATERENGINE_RUNNER_DESKTOP
+            const bool block_local=host.ui_frame().block_battle_controls;
+            const bool physical_profile=!game.desktop_controls.empty();
+#else
+            const bool block_local=host.ui_frame().block_battle_controls,physical_profile=false;
+#endif
+            if (!flow_state.paused && (visuals.direct_seat || !ui.back || physical_profile || block_local)) {
+                // Opening a local modal does not imply pausing the simulation.
+                // The legacy profile keeps its old Back-edge pause behaviour.
+                const we_match_input_v1 neutral{};
+                match->step(block_local || (physical_profile && ui.back) ? neutral : player);
+            }
+            hud();
+            flow_state.tick = presented.tick;
+            flow_state.round = presented.round;
+            flow_state.p1_mana = presented.mana[0];
+            flow_state.p2_mana = presented.mana[1];
+            const auto action = [&](size_t seat) -> std::optional<waterengine::script::RunnerAction> {
+                if (!visuals.pose) return std::nullopt;
+                const auto& visual=*visuals.pose;
+                const auto pose=visual.pose[seat];
+                if (pose >= waterengine::runner::animation_keys.size()) return std::nullopt;
+                waterengine::script::RunnerAction a;
+                a.pose=waterengine::runner::animation_keys[pose];
+                a.serial=visual.action_serial[seat]; a.action_tick=visual.action_tick[seat];
+                a.contact=(visual.flags[seat]&WE_VISUAL_CONTACT_ACTIVE) != 0;
+                if (visuals.confirmed && visuals.confirmed->action_slot[seat])
+                    a.skill_slot=visuals.confirmed->action_slot[seat];
+                switch (pose) {
+                case WE_POSE_ATTACK: a.chain_stage=1; break;
+                case WE_POSE_ATTACK_2: a.chain_stage=2; break;
+                case WE_POSE_ATTACK_3: a.chain_stage=3; break;
+                case WE_POSE_ATTACK_4: a.chain_stage=4; break;
+                default: break;
+                }
+                return a;
+            };
+            flow_state.p1_action=action(0); flow_state.p2_action=action(1);
+            for(size_t seat=0;seat<2;++seat){
+                waterengine::script::RunnerActorMotion v;
+                v.x=presented.x[seat];v.z=presented.z[seat];
+                if(visuals.motion){
+                    const auto& m=visuals.motion->actors[seat];
+                    if(m.flags&WE_MOTION_HAS_HEIGHT)v.y=m.y;
+                    if(m.flags&WE_MOTION_HAS_LOCOMOTION){
+                        v.locomotion=m.locomotion;v.grounded=(m.flags&WE_MOTION_GROUNDED)!=0;
+                    }
+                }
+                flow_state.actor_motion[seat]=v;
+            }
+#ifdef WATERENGINE_RUNNER_DESKTOP
+            flow_state.p1_screen_x = screen.legacy[0]; flow_state.p1_screen_y = screen.legacy[1];
+            flow_state.p2_screen_x = screen.legacy[2]; flow_state.p2_screen_y = screen.legacy[3];
+            flow_state.screen_head=screen.head;
+            flow_state.screen_body=screen.body;
+#endif
+            flow_state.received={};
+            flow_state.local_seat.reset();
+            if (const auto h=match->combat_hud()) {
+                if (h->local_seat) flow_state.local_seat=h->local_seat;
+                for (size_t i=0;i<2;++i) {
+                    const auto& v=h->received[i];
+                    if (!v.hits) continue;
+                    flow_state.received[i]=waterengine::script::RunnerCombo{v.hit_tick,v.damage,v.hits,v.rate_bp,v.limit_percent,v.source,
+                        (v.flags & WE_HUD_COUNTER)!=0, (v.flags & WE_HUD_LIMIT_BREAK)!=0};
+                }
+            }
+            if (const auto& buttons = match->buttons()) {
+                flow_state.p1_buttons = (*buttons)[0];
+                flow_state.p2_buttons = (*buttons)[1];
+            } else {
+                flow_state.p1_buttons.reset();
+                flow_state.p2_buttons.reset();
+            }
+            constexpr const char* phases[]{"fighting", "p1_win", "p2_win", "draw"};
+            const auto phase = presented.phase < std::size(phases) ? phases[presented.phase] : "draw";
+            if (flow_state.phase == "fighting" && presented.phase != WE_MATCH_FIGHTING)
+                std::cout << "RUNNER_MATCH_RESULT phase=" << phase << " tick=" << presented.tick
+                          << " round=" << presented.round << '\n';
+            flow_state.phase = phase;
+            if (visuals.direct_seat) {
+                const auto status=match->direct();
+                if (!status) fail("direct match","invalid runtime status");
+                const auto& s=*status;
+                flow_state.local_seat=s.local_seat;
+                visuals.direct_startup={};
+                if (!direct_no_startup && !headless && s.phase==WE_DIRECT_PLAYING) {
+                    const auto hint=match->direct_startup();
+                    if (hint && hint->local_seat==s.local_seat) {
+                        visuals.direct_startup=hint;
+                        visuals.direct_startup_observed_us=direct_us();
+                    }
+                }
+                if (s.phase==WE_DIRECT_WAITING) flow_state.phase="direct_waiting";
+                if (s.phase==WE_DIRECT_PEER_LEFT) flow_state.phase="direct_peer_left";
+                if (s.phase==WE_DIRECT_FAILED) {
+                    flow_state.phase="direct_failed";
+                    constexpr const char* reasons[]{"","direct_open_failed","direct_selection_mismatch",
+                        "direct_timeout","direct_protocol_error","direct_remote_closed","direct_relay_unavailable"};
+                    flow_state.error=reasons[s.error];
+                }
+                if (s.phase!=reported_direct_phase) {
+                    std::cout << "RUNNER_DIRECT_STATE seat=" << s.local_seat << " phase=" << s.phase
+                              << " error=" << s.error << " tick=" << presented.tick << " rtt_us=" << s.rtt_us
+                              << " corrections=" << s.corrections << " longest=" << s.longest_correction
+                              << " window_limit=" << s.window_limited_pulses << '\n';
+                    reported_direct_phase=s.phase;
+                }
+                if (!flow_replay_path.empty() && reported_direct_tick!=presented.tick) {
+                    std::cout << "RUNNER_DIRECT_FRAME seat=" << s.local_seat << " tick=" << presented.tick
+                              << " hp=" << presented.hp[0] << '/' << presented.hp[1]
+                              << " phase=" << presented.phase << " state=" << presented.state_digest
+                              << " events=" << presented.event_digest << '\n';
+                    reported_direct_tick=presented.tick;
+                }
+                if (s.last_input_confirm_us && (!visuals.direct_confirm_observed_us || visuals.direct_input_tick!=s.last_input_tick)) {
+                    visuals.direct_input_tick=s.last_input_tick;
+                    visuals.direct_input_confirm_us=s.last_input_confirm_us;
+                    visuals.direct_confirm_observed_us=direct_us();
+                }
+            }
+        }
+        const auto update = host.eval_runner_update(flow_state, ui);
+        if (!update.ok) fail(game.flow, update.error);
+        flow_state.error.clear();
+        if (const auto request = host.take_runner_request()) {
+            try {
+                switch (request->kind) {
+                case RunnerRequest::Kind::start: {
+                    if (visuals.direct_seat) fail("start_match","leave direct match first");
+                    if (!enable_native) fail("start_match","native match module is not enabled");
+                    if (!valid_id(request->level)) fail("start_match.level", "invalid level ID");
+                    if (presentation && (!presentation->levels.contains(request->level) ||
+                        !presentation->characters.contains(request->p1) || !presentation->characters.contains(request->p2)))
+                        fail("start_match", "missing the selected scene or role in presentation manifest");
+                    const auto relative = "data/levels/" + request->level + ".json";
+                    auto next_level = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+                    auto next_recipe = cook(root, game);
+                    const auto catalog = cook_catalog(root, game);
+                    const we_match_launch_v1 launch{sizeof(we_match_launch_v1), {request->p1, request->p2},
+                        request->mode == "practice" ? 2u : 1u, request->cpu,
+                        catalog.empty() ? nullptr : catalog.data(), static_cast<uint32_t>(catalog.size())};
+                    auto next = create(next_recipe, next_level, &launch);
+                    match = std::move(next);
+                    level = std::move(next_level);
+                    recipe = std::move(next_recipe);
+                    flow_state.mode = request->mode;
+                    flow_state.paused = false;
+                    flow_state.level_id = request->level;
+                    flow_state.p1 = request->p1;
+                    flow_state.p2 = request->p2;
+                    visuals.level = request->level;
+                    visuals.roster = {request->p1, request->p2};
+                    visuals.active = true;
+                    ++visuals.generation;
+                    presented = match->frame();
+                    refresh_presentation();
+                    std::cout << "RUNNER_MATCH_START mode=" << request->mode << " roster=" << request->p1 << '/'
+                              << request->p2 << " level=" << request->level << " cpu=" << request->cpu << '\n';
+                    break;
+                }
+                case RunnerRequest::Kind::direct: {
+                    if (!direct_ui || match) fail("direct match","unavailable outside a Windows local-direct menu");
+                    if (!valid_id(request->level) || request->direct_port<1024 || request->direct_port>65535)
+                        fail("direct match","invalid IP direct selection");
+                    const we_match_direct_options_v1 options{sizeof(we_match_direct_options_v1),
+                        uint32_t(request->mode=="host"?WE_DIRECT_HOST:WE_DIRECT_JOIN),request->direct_port,request->direct_port,
+                        direct_delay.value_or(0),0};
+                    const auto relative="data/levels/"+request->level+".json";
+                    begin_direct(&options,{request->p1,request->p2}, request->level,
+                        read_project_file(root,fs::u8path(relative),relative,1024*1024),cook(root,game));
+                    break;
+                }
+                case RunnerRequest::Kind::restart:
+                    if (visuals.direct_seat) fail("restart_match","create a new direct match on both peers");
+                    if (!match) fail("restart_match", "no active match");
+                    match->restart();
+                    flow_state.paused = false;
+                    presented = match->frame();
+                    refresh_presentation();
+                    std::cout << "RUNNER_MATCH_RESTART round=" << presented.round << '\n';
+                    break;
+                case RunnerRequest::Kind::menu:
+                    match.reset();
+                    presented = {};
+                    flow_state = RunnerState{};
+                    flow_state.level_id = game.level;
+                    flow_state.direct_available=direct_ui;
+                    visuals.direct_seat=0; visuals.direct_confirm_observed_us=0;
+                    visuals.direct_startup.reset();
+                    visuals.active = false;
+                    visuals.pose.reset();
+                    visuals.confirmed.reset();
+                    visuals.motion.reset();
+                    visuals.melee.reset();
+                    visuals.projectiles.reset();
+                    ++visuals.generation;
+                    break;
+                case RunnerRequest::Kind::pause:
+                    if (visuals.direct_seat) fail("pause_match","direct matches do not pause");
+                    if (!match || presented.phase != WE_MATCH_FIGHTING) fail("pause_match", "no active fight");
+                    flow_state.paused = request->paused;
+                    break;
+                }
+            } catch (const std::exception& e) {
+                flow_state.error = e.what();
+                std::cerr << "RUNNER_REQUEST_REJECTED " << e.what() << '\n';
+            }
+        }
+        visuals.paused=flow_state.paused;
+        if (headless || !visuals.active) host.clear_anim_cues();
+        if (headless || !presentation) host.clear_audio_cues();
+        if (headless) {
+            // Pure flow projects have no match and never call hud(). With no
+            // renderer, discard one update's presentation commands here.
+            host.clear_camera_cue();
+            host.clear_vfx_spawns();
+        }
+    };
+    auto direct_next=std::chrono::steady_clock::now();
+    const auto play_flow = [&](const waterengine::runner::MatchReplayStep& item,
+                               const RunnerInput* routed=nullptr,const we_match_input_v1* physical=nullptr) {
+        if (visuals.direct_seat) {
+            const auto now=std::chrono::steady_clock::now();
+            if (direct_next<now-std::chrono::milliseconds(40)) direct_next=now;
+            std::this_thread::sleep_until(direct_next);
+            direct_next+=std::chrono::microseconds(16667);
+        }
+        const auto keys = item.p[1].pressed;
+        if (keys & ~127u) fail("--flow-replay", "unknown UI edge bit");
+        RunnerInput next{bool(keys & 1),bool(keys & 2),bool(keys & 4),bool(keys & 8),
+            bool(keys & 16),bool(keys & 32),item.restart || bool(keys & 64)};
+        if (routed) {
+            next.menu_item=routed->menu_item; next.ui_event=routed->ui_event;
+            next.preview_pointer=routed->preview_pointer;
+            next.preview_visible_fighter=routed->preview_visible_fighter;
+            next.preview_failed_fighter=routed->preview_failed_fighter;
+            next.desktop_window=routed->desktop_window;
+            next.touch_preview=routed->touch_preview;
+            if(routed->touch_preview)next.restart|=routed->restart;
+            next.up|=routed->up; next.down|=routed->down; next.left|=routed->left; next.right|=routed->right;
+            next.confirm|=routed->confirm; next.back|=routed->back;
+        }
+        flow_step(physical ? *physical : item.p[0],next);
+    };
+    if (!headless) {
+#ifdef WATERENGINE_RUNNER_DESKTOP
+        std::optional<desktop::ProjectDesktopControls> desktop_controls;
+        if (!game.desktop_controls.empty()) {
+            desktop_controls.emplace();
+            const auto path=fs::u8path(game.desktop_controls);
+            const auto text=read_project_file(root,path,"desktop_controls",16*1024);
+            JsonValue data;
+            std::string field,reason;
+            const auto reject=[](std::string field,std::string reason) { fail("desktop_controls."+field,reason); };
+            if (!waterengine::config::parse_strict_json(text,data,field,reason)) reject(field,reason);
+            if (!data.is_object()) reject("","expected schema, move, buttons");
+            const auto& config=data.as_object();
+            if (config.size()!=(config.contains("direction_buttons") ? 4u : 3u) ||
+                !config.contains("schema") || !config.contains("move") || !config.contains("buttons") ||
+                !config.at("schema").is_int() || config.at("schema").as_int()!=1 ||
+                !config.at("move").is_object() || !config.at("buttons").is_object())
+                reject("","expected schema 1 plus move and buttons objects");
+            const auto device_name=[&](const JsonValue& v,std::string field) {
+                if (!v.is_string() || v.as_string().empty() || v.as_string().size()>36 || contains_control(v.as_string()))
+                    reject(field,"expected a short SDL physical key name or MouseLeft/Middle/Right/X1/X2");
+                return v.as_string();
+            };
+            const auto& move=config.at("move").as_object();
+            const std::array<const char*,4> directions{"left","right","forward","back"};
+            if (move.size()!=directions.size()) reject("move","requires left/right/forward/back");
+            for (size_t i=0;i<directions.size();++i) {
+                const auto* d=directions[i];
+                if (!move.contains(d)) reject("move","requires left/right/forward/back");
+                desktop_controls->move[i]=device_name(move.at(d),std::string("move.")+d);
+            }
+            unsigned all_bits{};
+            for (const auto& [key,names] : config.at("buttons").as_object()) {
+                unsigned bit{};
+                const auto end=key.data()+key.size();
+                const auto [at,ec]=std::from_chars(key.data(),end,bit);
+                if (at!=end || ec!=std::errc{} || !bit || bit>256 || (bit&(bit-1)) ||
+                    std::to_string(bit)!=key || !names.is_array() || names.as_array().empty() || names.as_array().size()>8)
+                    reject("buttons."+key,"expected one ABI bit (1..256) with 1..8 input aliases");
+                all_bits|=bit;
+                unsigned index=0;
+                for (auto value=bit;value>1;value>>=1) ++index;
+                for (const auto& name:names.as_array()) desktop_controls->buttons[index].push_back(device_name(name,"buttons."+key));
+            }
+            if (const auto item=config.find("direction_buttons");item!=config.end()) {
+                if (!item->second.is_object()) reject("direction_buttons","expected local direction and ABI bit pairs");
+                for (const auto& [dir,bit]:item->second.as_object()) {
+                    const auto slot=std::find(directions.begin(),directions.end(),dir);
+                    if (slot==directions.end() || !bit.is_int() || bit.as_int()<1 || bit.as_int()>256)
+                        reject("direction_buttons."+dir,"expected direction and one ABI bit in 1..256");
+                    const auto mask=unsigned(bit.as_int());
+                    if ((mask&(mask-1)) || (all_bits&mask))
+                        reject("direction_buttons."+dir,"expected a single bit not assigned to an action");
+                    desktop_controls->direction_buttons[size_t(slot-directions.begin())]=uint16_t(mask);
+                    // Directions may share a bit; the desktop ORs held directions before latching edges.
+                }
+            }
+        }
+        if(paced_fps_replay && (!visual_flow_replay || !capture_path.empty() || !timing_path.empty() || smoke || headless))
+            fail("--paced-fps-replay","requires desktop flow replay without smoke, capture or frame-timing");
+        if (visual_replay && !presentation) fail("--desktop-replay", "requires a presentation manifest");
+        const auto replay = visual_flow_replay ? waterengine::runner::load_match_replay(flow_replay_path)
+                           : visual_replay ? waterengine::runner::load_match_replay(replay_path)
+                                          : decltype(waterengine::runner::load_match_replay(replay_path)){};
+        size_t cursor = 0;
+        bool replay_done = false;
+        if (!timing_path.empty() && (fs::exists(timing_path,ec) || ec ||
+            (!timing_path.parent_path().empty() && (!fs::is_directory(timing_path.parent_path(),ec) || ec))))
+            fail("--frame-timing","expected a new output file with an existing parent");
+        if (visual_replay && timing_path.empty()) trace(match->frame());
+        const auto window_tick = [&](we_match_input_v1& input, const RunnerInput& controls) {
+            if (visual_flow_replay) {
+                const auto& item = replay.at(cursor++);
+                const bool routed_input=!physical_path.empty() || (mobile_touch_preview && !pointer_path.empty());
+                if (!routed_input) input = item.p[0];
+                play_flow(item,&controls,routed_input ? &input : nullptr);
+                replay_done = cursor == replay.size();
+                return;
+            }
+            if (use_flow) { flow_step(input, controls); return; }
+            if (!visual_replay) { step(input, controls.restart); return; }
+            const auto& item = replay.at(cursor++);
+            input = item.p[0];
+            if (item.restart) match->restart();
+            else match->step(item.p[0], &item.p[1]);
+            hud();
+            if (timing_path.empty()) trace(match->frame());
+            replay_done = cursor == replay.size();
+        };
+        std::optional<desktop::RunnerReplayCapture> capture;
+        if (!capture_path.empty()) {
+            const auto path = fs::canonical(capture_path, ec);
+            if (ec || !fs::is_directory(path, ec) || !fs::is_empty(path, ec) || ec)
+                fail("--capture-replay", "expected an empty existing output directory");
+            if (capture_start >= replay.size()) fail("--capture-from-step", "step is outside replay");
+            capture = desktop::RunnerReplayCapture{path,2,capture_start,capture_count,capture_audio};
+            if (!pointer_path.empty()) capture->pointers=read_pointer_fixture(pointer_path,replay.size());
+            if (!physical_path.empty()) {
+                if (!desktop_controls) fail("--capture-physical-input","requires project desktop_controls");
+                capture->physical=read_physical_fixture(physical_path,replay.size());
+            }
+        }
+        const auto icon = game.window_icon.empty() ? fs::path{} :
+            project_file(root, fs::u8path(game.window_icon), "game.json.window.icon");
+        std::optional<waterengine::runner::touch_preview::Layout> phone;
+        if(mobile_touch_preview){
+            if(game.width<game.height)fail("--mobile-touch-preview","requires a landscape project window");
+            const auto file=game.touch.empty()?"data/touch_layout.json":game.touch;
+            phone=waterengine::runner::touch_preview::parse(read_project_file(root,fs::u8path(file),file,64*1024));
+        }
+        const auto window = desktop::run_project_window(game.title, game.width, game.height,
+            host, window_tick, enable_native ? &presented : nullptr, presentation ? &*presentation : nullptr,
+            visuals, smoke, use_flow, (visual_replay || visual_flow_replay) ? &replay_done : nullptr,
+            capture ? &*capture : nullptr, &screen, timing_path.empty() ? nullptr : &timing_path,
+            desktop_controls ? &*desktop_controls : nullptr, icon,game.frame_rate_overlay,paced_fps_replay,
+            phone ? &*phone:nullptr,phone ? &flow_state:nullptr);
+        if (!window.error.empty()) fail("desktop", window.error);
+        std::cout << "WATERENGINE_GRAPHICS_OK id=" << game.id << " frames=" << window.frames << '\n';
+        return 0;
+#elif defined(__ANDROID__)
+        if(mobile_touch_preview)fail("--mobile-touch-preview","only Windows desktop supports this preview");
+        std::filesystem::path controls;
+        const auto touch_file = game.touch.empty() ? "data/touch_layout.json" : game.touch;
+        std::error_code te;
+        if (!game.touch.empty() || fs::exists(root / fs::u8path(touch_file),te))
+            controls = project_file(root,fs::u8path(touch_file),"touch layout");
+        const auto android_tick = [&](const we_match_input_v1& input,const RunnerInput& controls_input) {
+            if (use_flow) flow_step(input,controls_input);
+            else step(input,controls_input.restart);
+        };
+        waterengine::runner::android::run(host,android_tick,[&]() -> const RunnerState& { return flow_state; },
+            enable_native ? &presented : nullptr,presentation ? &*presentation : nullptr,visuals,controls,game.frame_rate_overlay);
+        return 0;
+#else
+        fail("desktop", "build WaterEngine with WATERENGINE_DESKTOP=ON or use --headless");
+#endif
+    }
+    if(mobile_touch_preview)fail("--mobile-touch-preview","requires a Windows graphical session");
+    if (!replay_path.empty()) {
+        const auto replay = waterengine::runner::load_match_replay(replay_path);
+        trace(match->frame());
+        for (const auto& item : replay) {
+            if (item.restart) match->restart();
+            else match->step(item.p[0], &item.p[1]);
+            hud();
+            trace(match->frame());
+        }
+        ticks = static_cast<unsigned>(replay.size());
+    } else {
+        if (!flow_replay_path.empty()) {
+            const auto playback = waterengine::runner::load_match_replay(flow_replay_path);
+            for (const auto& item : playback) play_flow(item);
+            ticks = static_cast<unsigned>(playback.size());
+        } else for (unsigned i = 0; i < ticks; ++i) {
+            if (use_flow) flow_step({}, {});
+            else step({}, false);
+        }
+    }
+    if (match) {
+        const auto& final = match->frame();
+        std::cout << "MATCH_END p1_hp=" << final.hp[0] << " p2_hp=" << final.hp[1] << " p1_x="
+                  << final.x[0] << " p2_x=" << final.x[1] << '\n';
+    }
+    std::cout << "WATERENGINE_GAME_OK id=" << game.id << " ticks=" << ticks
+              << " resolution=" << game.width << 'x' << game.height;
+    if (!game.level.empty()) std::cout << " default_level=" << game.level;
+    std::cout << '\n';
+    return 0;
+}
+} // namespace
+
+#ifndef __ANDROID__
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+#else
+int main(int argc, char** argv)
+#endif
+{
+    try {
+        std::vector<fs::path> args;
+        for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+        return run(args);
+    } catch (const std::exception& e) {
+        std::cerr << "WATERENGINE_GAME_ERROR " << e.what() << '\n';
+        return 1;
+    }
+}
+
+
+#else
+#include <jni.h>
+#include <android/log.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+namespace {
+std::atomic<bool> android_foreground{false};
+fs::path private_path(JNIEnv* env, jstring path) {
+    if (!path) throw std::runtime_error("missing app-private path");
+    const char* raw = env->GetStringUTFChars(path, nullptr);
+    if (!raw) throw std::runtime_error("cannot decode app-private path");
+    const std::string copy(raw);
+    env->ReleaseStringUTFChars(path, raw);
+    return fs::u8path(copy);
+}
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_waterengine_project_MainActivity_nativeForeground(JNIEnv*, jclass, jboolean active) {
+    android_foreground.store(active != JNI_FALSE);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_waterengine_project_MainActivity_nativeVerify(JNIEnv* env, jclass, jstring game,
+                                                        jstring save) {
+    std::string result;
+    try {
+        const auto root = private_path(env, game);
+        const auto saves = private_path(env, save);
+        const auto manifest = parse_game(read_project_file(root, "game.json", "game.json", 64 * 1024));
+        std::vector<fs::path> args{"--game", root, "--headless", "--verify-install", "--save-dir", saves};
+        if (!manifest.module.empty()) args.emplace_back("--native");
+        for (unsigned i = 0; i < 75 && !android_foreground.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (!android_foreground.load()) throw std::runtime_error("application is not in the foreground");
+        if (run(args) != 0) throw std::runtime_error("invalid game assets or required match module");
+        fs::create_directories(saves);
+        const auto probe = saves / "host-verify.sav";
+        std::string bytes, body;
+        if (!waterengine::config::write_file_atomic(probe, waterengine::config::seal_checksum_line("host-check")) ||
+            !waterengine::config::read_file_text(probe, bytes) ||
+            !waterengine::config::verify_checksum_line(bytes, body) || body != "host-check")
+            throw std::runtime_error("private save probe failed");
+        result = "ANDROID_PROJECT_CHECK_OK abi=arm64-v8a mode=diagnostic save=ok";
+    } catch (const std::exception& e) {
+        result = std::string("ANDROID_PROJECT_CHECK_ERROR ") + e.what();
+    }
+    __android_log_write(ANDROID_LOG_INFO, "WaterEngineProject", result.c_str());
+    return env->NewStringUTF(result.c_str());
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_waterengine_project_PlayerActivity_nativePlay(JNIEnv* env, jobject activity, jstring game,
+                                                       jstring save, jlong ui_session) {
+    std::string result;
+    try {
+        const auto root = private_path(env, game);
+        const auto saves = private_path(env, save);
+        const auto manifest = parse_game(read_project_file(root,"game.json","game.json",64*1024));
+        std::vector<fs::path> args{"--game",root,"--save-dir",saves};
+        if (!manifest.module.empty()) args.emplace_back("--native");
+        waterengine::runner::android::ActivityBinding binding(env,activity,ui_session);
+        if (run(args) != 0) throw std::runtime_error("Android Runner rejected this project");
+        result = "ANDROID_PROJECT_PLAYER_STOPPED";
+    } catch (const std::exception& e) {
+        result = std::string("ANDROID_PROJECT_PLAYER_ERROR ") + e.what();
+    }
+    __android_log_write(ANDROID_LOG_INFO,"WaterEngineProject",result.c_str());
+    return env->NewStringUTF(result.c_str());
+}
+#endif // !__ANDROID__

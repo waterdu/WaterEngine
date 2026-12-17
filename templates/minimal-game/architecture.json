@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "include_roots": ["include"],
+  "forbidden_headers": ["SDL", "filament", "gltfio", "lua.hpp", "lauxlib.h", "UnityEngine"],
+  "modules": [
+    {"name": "input", "paths": ["include/minimal/input.hpp", "src/input"], "allowed_modules": []},
+    {"name": "simulation", "paths": ["include/minimal/simulation.hpp", "src/simulation"], "allowed_modules": ["input"]},
+    {"name": "session", "paths": ["include/minimal/session.hpp", "src/session"], "allowed_modules": ["input", "simulation"]},
+    {"name": "app", "paths": ["src/app"], "allowed_modules": ["input", "simulation", "session"]},
+    {"name": "headless", "paths": ["src/headless"], "allowed_modules": ["input", "simulation", "session"]},
+    {"name": "tests", "paths": ["tests"], "allowed_modules": ["input", "simulation", "session"]}
+  ],
+  "targets": {
+    "minimal_input": "input",
+    "minimal_simulation": "simulation",
+    "minimal_session": "session",
+    "minimal_game": "app",
+    "minimal_headless": "headless",
+    "minimal_tests": "tests"
+  }
+}

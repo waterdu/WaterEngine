@@ -1,0 +1,673 @@
+{
+  "manifest_version": 1,
+  "lua_version": "5.4.9",
+  "classes": [
+    {
+      "name": "UiPoint",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"}
+      ]
+    },
+    {
+      "name": "UiCrop",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"},
+        {"name":"w","type":"number"},
+        {"name":"h","type":"number"}
+      ]
+    },
+    {
+      "name": "CameraPoint",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"},
+        {"name":"z","type":"number"}
+      ]
+    },
+    {
+      "name": "UiInputEvent",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"integer"},
+        {"name":"kind","type":"1|2|3|4|5"},
+        {"name":"value","type":"number?"}
+      ]
+    },
+    {
+      "name": "UiCommand",
+      "exact": true,
+      "fields": [
+        {"name":"kind","type":"\"rect\"|\"text\"|\"image\"|\"button\"|\"progress\""},
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"},
+        {"name":"w","type":"number"},
+        {"name":"h","type":"number"},
+        {"name":"color","type":"string?"},
+        {"name":"radius","type":"number?"},
+        {"name":"to","type":"string?"},
+        {"name":"stroke","type":"string?"},
+        {"name":"size","type":"number?"},
+        {"name":"text","type":"string?"},
+        {"name":"align","type":"(\"left\"|\"center\"|\"right\")?"},
+        {"name":"id","type":"integer?"},
+        {"name":"asset","type":"string?"},
+        {"name":"fit","type":"(\"contain\"|\"cover\"|\"stretch\")?"},
+        {"name":"crop","type":"UiCrop?"},
+        {"name":"anchor","type":"UiPoint?"},
+        {"name":"pivot","type":"UiPoint?"},
+        {"name":"space","type":"(\"design\"|\"safe\"|\"viewport\")?"},
+        {"name":"focus","type":"boolean?"},
+        {"name":"slider","type":"boolean?"},
+        {"name":"disabled","type":"boolean?"},
+        {"name":"value","type":"number?"},
+        {"name":"bold","type":"boolean?"},
+        {"name":"overflow","type":"(\"clip\"|\"ellipsis\"|\"wrap\")?"},
+        {"name":"font_family","type":"(\"system\"|\"sans\"|\"serif\"|\"mono\")?"},
+        {"name":"hover_color","type":"string?"},
+        {"name":"press_color","type":"string?"},
+        {"name":"focus_color","type":"string?"},
+        {"name":"disabled_color","type":"string?"},
+        {"name":"reverse","type":"boolean?"},
+        {"name":"fill_to","type":"string?"},
+        {"name":"region","type":"integer?"}
+      ]
+    },
+    {
+      "name": "UiRegion",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"integer"},
+        {"name":"parent","type":"integer?"},
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"},
+        {"name":"w","type":"number"},
+        {"name":"h","type":"number"},
+        {"name":"content_w","type":"number?"},
+        {"name":"content_h","type":"number?"},
+        {"name":"anchor","type":"UiPoint?"},
+        {"name":"pivot","type":"UiPoint?"},
+        {"name":"space","type":"(\"design\"|\"safe\")?"}
+      ]
+    },
+    {
+      "name":"MaterialFabric",
+      "exact":true,
+      "fields":[
+        {"name":"seat","type":"integer?"},{"name":"slot","type":"string"},
+        {"name":"optical_depth","type":"number"},{"name":"edge","type":"number?"},
+        {"name":"sheen","type":"number?"},{"name":"roughness","type":"number?"},
+        {"name":"cap","type":"number?"},{"name":"min_nv","type":"number?"},
+        {"name":"lining_rgb","type":"integer?"},{"name":"mask_from_base_alpha","type":"boolean?"},
+        {"name":"alpha_scale","type":"number?"}
+      ]
+    },
+    {
+      "name":"PreviewRotation",
+      "exact":true,
+      "fields":[
+        {"name":"yaw_deg","type":"number?"},{"name":"pitch_deg","type":"number?"},
+        {"name":"pivot_y","type":"number?"}
+      ]
+    },
+    {
+      "name":"PreviewPointerRegion",
+      "exact":true,
+      "fields":[
+        {"name":"x","type":"number"},{"name":"y","type":"number"},
+        {"name":"w","type":"number"},{"name":"h","type":"number"}
+      ]
+    },
+    {
+      "name":"PreviewPointerEvent",
+      "exact":true,
+      "fields":[
+        {"name":"kind","type":"\"down\"|\"move\"|\"up\"|\"cancel\"|\"wheel\""},
+        {"name":"touch","type":"boolean"},
+        {"name":"x","type":"number"},{"name":"y","type":"number"},
+        {"name":"dx","type":"number"},{"name":"dy","type":"number"},
+        {"name":"wheel","type":"number"},
+        {"name":"view_x","type":"number"},{"name":"view_y","type":"number"},{"name":"aspect","type":"number"}
+      ]
+    },
+    {
+      "name":"DesktopWindowRequest",
+      "exact":true,
+      "fields":[
+        {"name":"serial","type":"integer"},{"name":"fullscreen","type":"boolean"},
+        {"name":"width","type":"integer?"},{"name":"height","type":"integer?"}
+      ]
+    },
+    {
+      "name":"DesktopWindowState",
+      "exact":true,
+      "fields":[
+        {"name":"serial","type":"integer"},{"name":"fullscreen","type":"boolean"},
+        {"name":"width","type":"integer"},{"name":"height","type":"integer"},
+        {"name":"pixel_width","type":"integer"},{"name":"pixel_height","type":"integer"},
+        {"name":"max_width","type":"integer"},{"name":"max_height","type":"integer"},
+        {"name":"error","type":"string?"}
+      ]
+    },
+    {
+      "name": "UiFrameOptions",
+      "exact": true,
+      "fields": [
+        {"name":"preview_fighter","type":"integer?"},
+        {"name":"preview_pointer","type":"PreviewPointerRegion?"},
+        {"name":"preview_rotation","type":"PreviewRotation?"},
+        {"name":"material_fabric","type":"MaterialFabric[]?"},
+        {"name":"preview_arena","type":"string?"},
+        {"name":"preview_epoch","type":"integer?"},
+        {"name":"preview_paused","type":"boolean?"},
+        {"name":"preview_deferred","type":"boolean?"},
+        {"name":"scale_mode","type":"(\"fit\"|\"balanced\")?"},
+        {"name":"block_battle_controls","type":"boolean?"},
+        {"name":"desktop_window","type":"DesktopWindowRequest?"},
+        {"name":"layout_id","type":"string?"},
+        {"name":"regions","type":"UiRegion[]?"},
+        {"name":"locale","type":"string?"}
+      ]
+    },
+    {
+      "name": "CameraCueOptions",
+      "exact": true,
+      "fields": [
+        {"name":"mode","type":"(\"offset\"|\"absolute\")?"},
+        {"name":"eye","type":"CameraPoint?"},
+        {"name":"target","type":"CameraPoint?"},
+        {"name":"fov_deg","type":"number?"},
+        {"name":"duration_ticks","type":"integer?"},
+        {"name":"hold_ticks","type":"integer?"},
+        {"name":"easing","type":"(\"linear\"|\"smoothstep\")?"}
+      ]
+    },
+    {
+      "name": "AnimCueOptions",
+      "exact": true,
+      "fields": [
+        {"name":"start","type":"number?"},
+        {"name":"finish","type":"number?"},
+        {"name":"speed","type":"number?"},
+        {"name":"loop","type":"boolean?"}
+      ]
+    },
+    {
+      "name": "SimSummary",
+      "exact": true,
+      "fields": [
+        { "name": "rules_version", "type": "integer" },
+        { "name": "tick",          "type": "integer" },
+        { "name": "p1_hp",         "type": "integer" },
+        { "name": "p1_max_hp",     "type": "integer" },
+        { "name": "p2_hp",         "type": "integer" },
+        { "name": "p2_max_hp",     "type": "integer" },
+        { "name": "p1_mana",       "type": "integer" },
+        { "name": "health",        "type": "integer" }
+      ]
+    },
+    {
+      "name": "RunnerAction",
+      "exact": true,
+      "fields": [
+        {"name":"pose","type":"\"idle\"|\"walk\"|\"attack\"|\"hit\"|\"ko\"|\"guard\"|\"attack_2\"|\"attack_3\"|\"attack_4\"|\"cast\"|\"dodge\"|\"rise\"|\"down\"|\"charge\""},
+        {"name":"chain_stage","type":"integer?"},
+        {"name":"skill_slot","type":"integer?"},
+        {"name":"serial","type":"integer"},
+        {"name":"action_tick","type":"integer"},
+        {"name":"contact","type":"boolean"}
+      ]
+    },
+    {
+      "name": "RunnerHudPoint",
+      "exact": true,
+      "fields": [{"name":"x","type":"number"},{"name":"y","type":"number"}]
+    },
+    {
+      "name": "RunnerHudBox",
+      "exact": true,
+      "fields": [{"name":"left","type":"number"},{"name":"top","type":"number"},{"name":"right","type":"number"},{"name":"bottom","type":"number"}]
+    },
+    {
+      "name": "RunnerCombo",
+      "exact": true,
+      "fields": [
+        {"name":"tick","type":"integer"},{"name":"damage","type":"integer"},{"name":"hits","type":"integer"},
+        {"name":"rate_bp","type":"integer"},{"name":"limit_percent","type":"integer"},{"name":"source","type":"integer"},
+        {"name":"counter","type":"boolean"},{"name":"limit_break","type":"boolean"}
+      ]
+    },
+    {
+      "name": "RunnerState",
+      "exact": true,
+      "fields": [
+        {"name":"direct_available","type":"boolean"},
+        {
+          "name": "mode",
+          "type": "string"
+        },
+        {
+          "name": "phase",
+          "type": "string"
+        },
+        {
+          "name": "level_id",
+          "type": "string"
+        },
+        {
+          "name": "error",
+          "type": "string"
+        },
+        {
+          "name": "tick",
+          "type": "integer"
+        },
+        {
+          "name": "round",
+          "type": "integer"
+        },
+        {
+          "name": "p1",
+          "type": "integer"
+        },
+        {
+          "name": "p2",
+          "type": "integer"
+        },
+        {
+          "name": "paused",
+          "type": "boolean"
+        },
+        {"name":"p1_buttons","type":"integer?"},
+        {"name":"p2_buttons","type":"integer?"},
+        {"name":"p1_mana","type":"integer?"},
+        {"name":"p2_mana","type":"integer?"},
+        {"name":"local_seat","type":"integer?"},
+        {"name":"p1_head","type":"RunnerHudPoint?"},
+        {"name":"p2_head","type":"RunnerHudPoint?"},
+        {"name":"p1_body","type":"RunnerHudBox?"},
+        {"name":"p2_body","type":"RunnerHudBox?"},
+        {"name":"p1_received","type":"RunnerCombo?"},
+        {"name":"p2_received","type":"RunnerCombo?"},
+        {"name":"p1_screen_x","type":"number?"},
+        {"name":"p1_screen_y","type":"number?"},
+        {"name":"p2_screen_x","type":"number?"},
+        {"name":"p2_screen_y","type":"number?"},
+        {"name":"p1_action","type":"RunnerAction?"},
+        {"name":"p2_action","type":"RunnerAction?"},
+        {"name":"p1_motion","type":"RunnerActorMotion?"},
+        {"name":"p2_motion","type":"RunnerActorMotion?"}
+      ]
+    },
+    {
+      "name": "RunnerActorMotion",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"integer"},
+        {"name":"z","type":"integer"},
+        {"name":"y","type":"integer?"},
+        {"name":"locomotion","type":"integer?"},
+        {"name":"grounded","type":"boolean?"}
+      ]
+    },
+    {
+      "name": "RunnerInput",
+      "exact": true,
+      "fields": [
+        {"name":"touch_preview","type":"boolean?"},
+        {
+          "name": "up",
+          "type": "boolean"
+        },
+        {
+          "name": "down",
+          "type": "boolean"
+        },
+        {
+          "name": "left",
+          "type": "boolean"
+        },
+        {
+          "name": "right",
+          "type": "boolean"
+        },
+        {
+          "name": "confirm",
+          "type": "boolean"
+        },
+        {
+          "name": "back",
+          "type": "boolean"
+        },
+        {
+          "name": "restart",
+          "type": "boolean"
+        },
+        {"name":"menu_item","type":"integer?"},
+        {"name":"ui_event","type":"UiInputEvent?"},
+        {"name":"preview_pointer","type":"PreviewPointerEvent[]?"},
+        {"name":"preview_visible_fighter","type":"integer?"},
+        {"name":"preview_failed_fighter","type":"integer?"},
+        {"name":"desktop_window","type":"DesktopWindowState?"}
+      ]
+    },
+    {
+      "name": "CameraHudInput",
+      "exact": true,
+      "fields": [
+        { "name": "locked",          "type": "boolean" },
+        { "name": "distance_cm",     "type": "integer" },
+        { "name": "in_manual_grace", "type": "boolean" }
+      ]
+    }
+  ],
+  "globals": [
+    {
+      "name": "engine",
+      "functions": [
+        {
+          "name": "emit_hint",
+          "params": [
+            { "name": "step_id",     "type": "string" },
+            { "name": "message",     "type": "string" },
+            { "name": "resource_id", "type": "string" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "get_entity_health",
+          "params": [
+            { "name": "handle_id",  "type": "integer" },
+            { "name": "generation", "type": "integer" }
+          ],
+          "returns": [
+            { "name": "health", "type": "integer?" },
+            { "name": "err",    "type": "string?" }
+          ]
+        },
+        {
+          "name": "set_hud_state",
+          "params": [
+            { "name": "title",         "type": "string" },
+            { "name": "hp_text",       "type": "string" },
+            { "name": "hp_ratio",      "type": "number" },
+            { "name": "mana_text",     "type": "string" },
+            { "name": "mana_ratio",    "type": "number" },
+            { "name": "lock_badge",    "type": "string" },
+            { "name": "alert_text",    "type": "string" },
+            { "name": "disabled_text", "type": "string" },
+            { "name": "alert_active",  "type": "boolean" },
+            { "name": "disabled_badge_visible", "type": "boolean?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "set_camera_look_scale",
+          "params": [{"name":"scale","type":"number"}],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "set_audio_mix",
+          "params": [
+            {"name":"bgm","type":"number"},
+            {"name":"sfx","type":"number"},
+            {"name":"muted","type":"boolean?"}
+          ],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "play_audio_cue",
+          "params": [
+            { "name": "cue_id", "type": "string" },
+            { "name": "volume", "type": "number" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "set_camera_cue",
+          "params": [
+            { "name": "shake_intensity", "type": "number" },
+            { "name": "fov_delta_deg",   "type": "number" },
+            { "name": "duration_ms",     "type": "integer" },
+            { "name": "options",         "type": "CameraCueOptions?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "spawn_vfx",
+          "params": [
+            { "name": "vfx_id", "type": "string" },
+            { "name": "x",      "type": "number" },
+            { "name": "y",      "type": "number" },
+            { "name": "z",      "type": "number" },
+            { "name": "yaw",    "type": "number" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "load_level",
+          "params": [
+            { "name": "level_id", "type": "string" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "play_anim",
+          "params": [
+            { "name": "actor_id",  "type": "integer" },
+            { "name": "clip_name", "type": "string" },
+            { "name": "fade_ms",   "type": "integer" },
+            { "name": "options",   "type": "AnimCueOptions?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "read_json",
+          "params": [
+            { "name": "rel_path", "type": "string" }
+          ],
+          "returns": [
+            { "name": "json_text", "type": "string?" },
+            { "name": "err",       "type": "string?" }
+          ]
+        },
+        {
+          "name": "save_kv",
+          "params": [
+            { "name": "slot",    "type": "string" },
+            { "name": "payload", "type": "string" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "read_json_table",
+          "params": [
+            {
+              "name": "rel_path",
+              "type": "string"
+            }
+          ],
+          "returns": [
+            {
+              "name": "value",
+              "type": "table?"
+            },
+            {
+              "name": "err",
+              "type": "string?"
+            }
+          ]
+        },
+        {
+          "name": "set_menu_state",
+          "params": [
+            {"name":"title","type":"string"},{"name":"subtitle","type":"string"},
+            {"name":"rows","type":"string[]"},{"name":"selected","type":"integer"},
+            {"name":"footer","type":"string"},{"name":"show_hud","type":"boolean?"}
+          ],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "material_fabric_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "preview_stream_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "preview_pointer_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "ui_layout_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "set_ui_frame",
+          "params": [
+            {"name":"commands","type":"UiCommand[]"},{"name":"hide_legacy","type":"boolean?"},
+            {"name":"options","type":"UiFrameOptions?"}
+          ],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "start_match",
+          "params": [
+            {
+              "name": "p1",
+              "type": "integer"
+            },
+            {
+              "name": "p2",
+              "type": "integer"
+            },
+            {
+              "name": "level_id",
+              "type": "string"
+            },
+            {
+              "name": "mode",
+              "type": "\"versus\"|\"practice\""
+            },
+            {
+              "name": "cpu",
+              "type": "integer?"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ok",
+              "type": "boolean"
+            },
+            {
+              "name": "err",
+              "type": "string?"
+            }
+          ]
+        },
+        {
+          "name": "start_direct_match",
+          "params": [
+            {"name":"role","type":"string"},
+            {"name":"address","type":"string"},
+            {"name":"port","type":"integer"},
+            {"name":"p1","type":"integer"},
+            {"name":"p2","type":"integer"},
+            {"name":"level_id","type":"string"}
+          ],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "restart_match",
+          "params": [],
+          "returns": [
+            {
+              "name": "ok",
+              "type": "boolean"
+            },
+            {
+              "name": "err",
+              "type": "string?"
+            }
+          ]
+        },
+        {
+          "name": "return_to_menu",
+          "params": [],
+          "returns": [
+            {
+              "name": "ok",
+              "type": "boolean"
+            },
+            {
+              "name": "err",
+              "type": "string?"
+            }
+          ]
+        },
+        {
+          "name": "pause_match",
+          "params": [
+            {
+              "name": "paused",
+              "type": "boolean"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ok",
+              "type": "boolean"
+            },
+            {
+              "name": "err",
+              "type": "string?"
+            }
+          ]
+        },
+        {
+          "name": "load_kv",
+          "params": [
+            { "name": "slot", "type": "string" }
+          ],
+          "returns": [
+            { "name": "payload", "type": "string?" },
+            { "name": "err",     "type": "string?" }
+          ]
+        }
+      ]
+    }
+  ]
+}

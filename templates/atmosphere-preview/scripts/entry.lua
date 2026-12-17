@@ -1,0 +1,1 @@
+-- The author preview uses only the desktop flow callback.

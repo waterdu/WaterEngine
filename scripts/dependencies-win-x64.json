@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "profile": "Lua",
+      "file": "lua-5.4.9.tar.gz",
+      "url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+      "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6",
+      "destination": "lua-5.4.9",
+      "kind": "nested",
+      "probe": "src/lua.h"
+    },
+    {
+      "profile": "Lua",
+      "file": "lua-language-server-3.19.4-win32-x64.zip",
+      "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-win32-x64.zip",
+      "sha256": "2e4c5e5bf7c0efc88af194c16e5defe2bda684ed9c26bdcdfeb8408ca889e95c",
+      "destination": "lua-language-server-3.19.4",
+      "kind": "flat",
+      "probe": "bin/lua-language-server.exe"
+    },
+    {
+      "profile": "Desktop",
+      "file": "SDL3-devel-3.4.22-VC.zip",
+      "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip",
+      "sha256": "8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b",
+      "destination": "SDL3-3.4.22",
+      "kind": "nested",
+      "probe": "cmake/SDL3Config.cmake"
+    },
+    {
+      "profile": "Desktop",
+      "file": "filament-v1.81.2-windows.tgz",
+      "url": "https://github.com/google/filament/releases/download/v1.81.2/filament-v1.81.2-windows.tgz",
+      "sha256": "ef2b1bd335328b7bf03f61507b22042729130e90bb0aa8a345382713c5b3373a",
+      "destination": "filament-1.81.2",
+      "kind": "flat",
+      "probe": "bin/matc.exe"
+    },
+    {
+      "profile": "Desktop",
+      "file": "zstd-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/google/filament/v1.81.2/third_party/zstd/LICENSE",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+      "destination": "zstd-LICENSE.txt",
+      "kind": "file",
+      "probe": ""
+    }
+  ]
+}

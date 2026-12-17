@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "workshop",
+  "asset_path": "geo/workshop.glb",
+  "bounds": {"min": [-10, 0, -10], "max": [10, 10, 10]},
+  "spawns": [{"id": "service_entry", "position": [0, 0, 3], "facing": 1}],
+  "colliders": [{"id": "toolbench", "box": {"min": [3, 0, 3], "max": [6, 2, 6]}}]
+}

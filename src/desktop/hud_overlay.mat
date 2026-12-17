@@ -1,0 +1,22 @@
+material {
+    name : HudOverlay,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    requires : [ uv0 ],
+    parameters : [
+        { type : sampler2d, name : hudMap }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        // GDI+ PixelFormat32bppPARGB stores premultiplied BGRA bytes.
+        vec4 tex = texture(materialParams_hudMap, getUV0());
+        material.baseColor = vec4(tex.bgr, tex.a);
+    }
+}

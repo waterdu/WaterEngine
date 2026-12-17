@@ -1,0 +1,82 @@
+material {
+    linearFog : true,
+    name : ToonOpaque,
+    shadingModel : unlit,
+    culling : back,
+    flipUV : false,
+    requires : [ uv0, tangents ],
+    parameters : [
+        { type : sampler2d, name : baseColorMap },
+        { type : float4,    name : baseColorFactor },
+        { type : int,       name : baseColorIndex },
+        { type : mat3,      name : baseColorUvMatrix },
+        { type : float,     name : alphaCutoff },
+        { type : float3,    name : emissiveFactor },
+        { type : float,     name : emissiveStrength },
+        { type : float,     name : metallicFactor },
+        { type : float,     name : roughnessFactor },
+        { type : float,     name : reflectance },
+        { type : float,     name : normalScale },
+        { type : float,     name : aoStrength },
+        { type : float3,    name : lightDir },
+        { type : float3,    name : keyColor },
+        { type : float3,    name : shadowTint },
+        { type : float3,    name : rimColor },
+        { type : float3,    name : emissiveColor },
+        { type : float4,    name : fabricLayer },
+        { type : float4,    name : fabricGlint },
+        { type : float4,    name : fabricLining }
+    ]
+}
+
+fragment {
+    // Optical depth at normal incidence; preserve detail at glancing angles.
+    float fabricCoverage(float nv) {
+        vec4 layer = materialParams.fabricLayer;
+        vec4 glint = materialParams.fabricGlint;
+        float face = 1.0 - exp(-layer.y);
+        float edge = 1.0 - exp(-layer.y / max(nv, layer.w));
+        return clamp(min(mix(face, edge, layer.z), glint.z) * glint.w, 0.0, 1.0);
+    }
+
+    vec3 fabricSatin(vec3 N, vec3 V, vec3 L, float nv) {
+        vec2 optical = materialParams.fabricGlint.xy;
+        vec3 halfDir = V + L;
+        vec3 H = halfDir * inversesqrt(max(dot(halfDir, halfDir), 0.0001));
+        float broad = pow(clamp(dot(N, H), 0.0, 1.0), mix(25.0, 5.0, optical.y));
+        float edge = pow(1.0 - nv, 3.0);
+        return materialParams.keyColor * (optical.x * (0.19 * broad + 0.10 * edge));
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 tex = texture(materialParams_baseColorMap, getUV0());
+        vec3 albedo = tex.rgb * materialParams.baseColorFactor.rgb;
+        vec3 N = normalize(getWorldNormalVector());
+        vec3 V = normalize(getWorldViewVector());
+        vec3 L = normalize(materialParams.lightDir);
+
+        float ndl = dot(N, L);
+        float litBand = smoothstep(-0.06, 0.06, ndl);
+        float specBand = smoothstep(0.62, 0.72, ndl);
+
+        vec3 shadowCol = albedo * materialParams.shadowTint;
+        vec3 cel = mix(shadowCol, albedo * materialParams.keyColor * 1.08, litBand);
+        cel += albedo * (0.14 * specBand);
+
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * smoothstep(-0.25, 0.45, ndl);
+        vec3 finalColor = cel + materialParams.rimColor * rim + materialParams.emissiveColor;
+        if (materialParams.fabricLayer.x > 0.5) {
+            float nv = clamp(dot(N, V), 0.0, 1.0);
+            float mask = materialParams.fabricLining.w > 0.5 ? tex.a : 1.0;
+            float coverage = mix(1.0, fabricCoverage(nv), mask);
+            vec3 lining = materialParams.fabricLining.rgb;
+            vec3 litLining = mix(lining * materialParams.shadowTint,
+                                 lining * materialParams.keyColor * 1.08, litBand);
+            finalColor = mix(litLining, cel + fabricSatin(N, V, L, nv) * mask, coverage)
+                       + materialParams.emissiveColor;
+        }
+        // Opaque geometry is still the front surface and holds depth.
+        material.baseColor = vec4(finalColor, 1.0);
+    }
+}

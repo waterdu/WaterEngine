@@ -1,0 +1,12 @@
+{
+  "window": {
+    "height": 720,
+    "width": 1280
+  },
+  "title": "WaterEngine | Atmosphere Preview",
+  "presentation": "presentation.json",
+  "id": "atmosphere_preview",
+  "schema": 1,
+  "flow_script": "scripts/compare.lua",
+  "entry_script": "scripts/entry.lua"
+}

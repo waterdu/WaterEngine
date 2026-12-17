@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "orientation": "landscape",
+  "gutter_permille": 18,
+  "dead_zone_permille": 160,
+  "modes": {
+    "menu": "navigation",
+    "versus": "battle",
+    "practice": "battle",
+    "online": "battle",
+    "paused": "navigation",
+    "result": "navigation"
+  },
+  "layouts": {
+    "battle": [
+      "combat"
+    ],
+    "navigation": [
+      "menu_keys"
+    ]
+  },
+  "groups": {
+    "combat": [
+      {
+        "id": "move",
+        "action": "move",
+        "x": 147,
+        "y": 730,
+        "radius": 130
+      },
+      {
+        "id": "a",
+        "action": "a",
+        "x": 903,
+        "y": 754,
+        "radius": 73
+      },
+      {
+        "id": "b",
+        "action": "b",
+        "x": 777,
+        "y": 674,
+        "radius": 59
+      },
+      {
+        "id": "jump",
+        "action": "jump",
+        "x": 920,
+        "y": 588,
+        "radius": 55
+      }
+    ],
+    "menu_keys": [
+      {
+        "id": "confirm",
+        "action": "confirm",
+        "x": 896,
+        "y": 818,
+        "radius": 68
+      },
+      {
+        "id": "back",
+        "action": "back",
+        "x": 731,
+        "y": 818,
+        "radius": 61
+      }
+    ]
+  }
+}

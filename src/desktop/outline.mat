@@ -1,0 +1,24 @@
+material {
+    name : ToonOutline,
+    shadingModel : unlit,
+    culling : front,
+    requires : [ tangents ],
+    parameters : [
+        { type : float4, name : outlineColor },
+        { type : float,  name : outlineWidth }
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        vec3 n = normalize(material.worldNormal);
+        material.worldPosition.xyz += n * materialParams.outlineWidth;
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = materialParams.outlineColor;
+    }
+}
