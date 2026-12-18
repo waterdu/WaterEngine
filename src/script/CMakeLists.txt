@@ -47,7 +47,7 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(lua54 PUBLIC m)
 endif()
 
-add_library(waterengine_script STATIC lua_host.cpp script_runtime.cpp)
+add_library(waterengine_script STATIC lua_host.cpp script_runtime.cpp json_ref_resolver.cpp)
 target_compile_features(waterengine_script PUBLIC cxx_std_20)
 target_include_directories(waterengine_script PUBLIC "${WATERENGINE_ROOT}/include")
 target_link_libraries(waterengine_script PUBLIC waterengine_core PRIVATE lua54)
@@ -74,6 +74,10 @@ if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL WATERENGINE_ROOT)
     target_link_libraries(runner_menu_test PRIVATE waterengine_script)
     set_target_properties(runner_menu_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
     add_test(NAME script.runner_menu COMMAND runner_menu_test)
+    add_executable(scene_models_lua_test "${WATERENGINE_ROOT}/tests/scene_models_lua_test.cpp")
+    target_link_libraries(scene_models_lua_test PRIVATE waterengine_script)
+    set_target_properties(scene_models_lua_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    add_test(NAME script.scene_models COMMAND scene_models_lua_test "${WATERENGINE_ROOT}/tests/lua_samples/scene_model_cues.lua")
     add_executable(ui_surface_lua_test "${WATERENGINE_ROOT}/tests/ui_surface_lua_test.cpp")
     target_link_libraries(ui_surface_lua_test PRIVATE waterengine_script)
     add_test(NAME script.ui_surface COMMAND ui_surface_lua_test "${WATERENGINE_ROOT}/tests/lua_samples/surface_ui_flow.lua")
@@ -91,7 +95,12 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SOURCE_DIR STREQUAL WATERENGINE_ROOT)
         add_executable(content_recipe_test "${WATERENGINE_ROOT}/tests/content_recipe_test.cpp" content_recipe.cpp)
         target_link_libraries(content_recipe_test PRIVATE waterengine_core lua54)
         add_test(NAME runner.content_recipe COMMAND content_recipe_test)
-        foreach(case starter standalone script_paths traversal schema syntax duplicate module_id project_dll headless_flow_cues action_effects)
+        add_test(NAME runner.author_ui_preview COMMAND "${CMAKE_COMMAND}"
+            "-DRUNNER=$<TARGET_FILE:waterengine_runner>"
+            "-DPROJECT=${WATERENGINE_ROOT}/templates/lua-game/examples/ui_preview"
+            "-DWORK=${PROJECT_BINARY_DIR}/author-ui-test"
+            -P "${WATERENGINE_ROOT}/tests/author_ui_preview.cmake")
+        foreach(case starter standalone script_paths traversal schema syntax duplicate module_id project_dll headless_flow_cues action_effects json_refs)
             add_test(NAME runner.${case} COMMAND "${CMAKE_COMMAND}"
                 "-DRUNNER=$<TARGET_FILE:waterengine_runner>"
                 "-DTEMPLATE_DIR=${WATERENGINE_ROOT}/templates/lua-game"

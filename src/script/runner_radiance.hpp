@@ -8,10 +8,10 @@
 namespace waterengine::runner {
 // Standard KTX1 subset: tightly packed, little-endian, square six-face
 // GL_R11F_G11F_B10F. Reflectance needs authored mips to 1x1, no runtime blur.
-// A full 256-face file fits below this per-asset cap, including metadata.
-inline constexpr std::size_t radiance_asset_max=2200000;
+// Sky allows up to 512 desktop, reflections remain at most 256; caps include mips and metadata.
+inline constexpr std::size_t radiance_asset_max=8500000;
 struct RadianceMip { unsigned side{}; std::size_t offset{}, bytes_per_face{}; };
-struct RadianceLayout { std::array<RadianceMip,9> mips{}; unsigned count{}; };
+struct RadianceLayout { std::array<RadianceMip,10> mips{}; unsigned count{}; };
 inline bool parse_radiance_ktx(std::string_view data,bool reflections,
                                RadianceLayout& output,std::string& error) {
     output={};
@@ -31,9 +31,10 @@ inline bool parse_radiance_ktx(std::string_view data,bool reflections,
        u32(28)!=0x8c3a || u32(32)!=0x1907)
         return fail("expected little-endian packed linear RGB R11F_G11F_B10F");
     const unsigned side=u32(36), levels=u32(56), metadata=u32(60);
-    if(side<4 || side>256 || (side & (side-1u)) != 0 || u32(40)!=side ||
+    if(side<4 || side>(reflections?256u:512u) || (side & (side-1u)) != 0 || u32(40)!=side ||
        u32(44)!=0 || u32(48)!=0 || u32(52)!=6)
-        return fail("expected six square faces, power-of-two side 4..256");
+        return fail(reflections?"expected six reflection faces, power-of-two side 4..256":
+                                "expected six sky faces, power-of-two side 4..512");
     unsigned full=0;
     for (auto dim=side; dim!=0; dim>>=1) ++full;
     if(levels!=full && (reflections || levels!=1))

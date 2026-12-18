@@ -58,6 +58,45 @@ int main(){
     invalid.replace(pos,12,"\"radius\":999");
     bad=false;try{parse(invalid);}catch(const std::runtime_error&){bad=true;}
     require(bad,"invalid radius rejected");
+    auto authored=std::string(example);
+    authored.insert(authored.find("\"modes\""),R"("floating_move":{"width":667,"height":602,"eight_way":true},)");
+    const auto posMove=authored.find("\"action\":\"move\"");
+    authored.insert(posMove,R"("anchor":"bottom_left","icon":"demo/move",)");
+    const auto floating=parse(authored);
+    Controller mobile(floating);
+    mobile.place(Mode::practice,1920,720,{54,18,44,24});
+    require(mobile.pads()[0].icon=="demo/move" && std::abs(mobile.pads()[0].center.x-(54.f+678.f*.158f))<.02f,"short-edge anchor/registered image id");
+    const auto pad=mobile.pads()[0];
+    const Point start{365,567};
+    require(std::hypot(start.x-pad.center.x,start.y-pad.center.y)>pad.radius,"outside legacy circle");
+    require(mobile.down(10,start,true) && mobile.stick_owned(10) && mobile.take().x==0,"off-base capture begins neutral");
+    require(mobile.center(0).x==start.x && mobile.center(0).y==start.y,"bottom left region floats to press");
+    mobile.move(10,{start.x+8,start.y-8});k=mobile.take();
+    require(k.x==0&&k.z==0&&mobile.stick().x>0,"visual knob tracks inside dead zone but no movement");
+    mobile.down(11,{230,620},true);mobile.move(11,{240,630});
+    require(!mobile.stick_owned(11)&&mobile.take().dx==0,"second thumb in area is consumed, not an orbit");
+    mobile.move(10,{810,202});mobile.down(12,mobile.pads()[2].center,true);
+    k=mobile.take();
+    require(k.x==90&&k.z==-90&&k.pressed==16&&k.held==16,"eight-way displacement and right-hand jump");
+    require(std::abs(std::hypot(mobile.stick().x,mobile.stick().y)-pad.radius)<.01f,
+            "clamp thumb only, retain initial press despite leaving region");
+    require(mobile.center(0).x==start.x,"hand grip retains press origin");
+    mobile.up(10);k=mobile.take();
+    require(k.x==0&&k.z==0&&k.held==16&&mobile.center(0).x==pad.center.x,"release restores base, other pointer survives");
+    mobile.up(11);mobile.up(12);
+    require(!mobile.down(13,{20,640},true),"respect actual cutout before camera routing");
+    require(mobile.down(14,{365,220},true)&&!mobile.stick_owned(14),"left upper screen free for camera");
+    mobile.move(14,{380,230}); k=mobile.take();
+    require(k.dx==15&&k.dy==10&&k.x==0,"off-area drag reserved for orbit");
+    mobile.place(Mode::practice,1920,720,{55,19,44,24});
+    require(!mobile.owns(14)&&mobile.take().dx==0,"insets update cancels pointer");
+    auto malformed=authored;
+    malformed.replace(malformed.find("demo/move"),9,"../move");
+    bad=false;try{parse(malformed);}catch(const std::runtime_error&){bad=true;}
+    require(bad,"icon path traversal rejected");
+    malformed=authored;malformed.replace(malformed.find("\"height\":602"),12,"\"height\":9999");
+    bad=false;try{parse(malformed);}catch(const std::runtime_error&){bad=true;}
+    require(bad,"invalid floating extent rejected");
     std::cout<<"TOUCH_PREVIEW positive and negative cases passed\n";
     return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

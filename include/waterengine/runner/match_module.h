@@ -90,6 +90,9 @@ enum {
     /* action_tick is phase-local presentation age from the authority, and does
        not advance during actual hit-stop. Older or unsampled providers omit it. */
     WE_VISUAL_ACTION_TICK_AUTHORITATIVE = 2u,
+    /* The dodge caught an incoming hit inside its perfect window. Presentation
+       only: never changes simulation, rollback snapshots or event digests. */
+    WE_VISUAL_PERFECT_DODGE = 4u,
     WE_VISUAL_MAX_PROJECTILES = 16
 };
 typedef struct we_visual_projectile_v1 {
@@ -114,6 +117,8 @@ typedef int32_t (*we_match_read_visual_v1)(void*, we_match_visual_v1*);
    1..65535. With HAS_POSITION, xyz uses the same 6000 units/metre as the frame. */
 enum {
     WE_PRESENT_EVENT_HIT = 1u, WE_PRESENT_EVENT_BLOCK = 2u, WE_PRESENT_EVENT_GRAZE = 3u,
+    WE_PRESENT_EVENT_PERFECT_DODGE = 4u, WE_PRESENT_EVENT_DODGE = 5u,
+    WE_PRESENT_EVENT_MAX = WE_PRESENT_EVENT_DODGE,
     WE_PRESENT_EVENT_HAS_POSITION = 1u, WE_PRESENT_MAX_EVENTS = 32
 };
 typedef struct we_present_event_v2 {

@@ -24,7 +24,28 @@ endif()
 
 file(MAKE_DIRECTORY "${FIXTURE}/scripts")
 set(valid [=[{"schema":1,"id":"second_game","title":"Second Lua game","entry_script":"scripts/tick.lua","window":{"width":800,"height":480}}]=])
-if(CASE STREQUAL "standalone")
+if(CASE STREQUAL "json_refs")
+    file(MAKE_DIRECTORY "${FIXTURE}/config" "${FIXTURE}/data/skills")
+    file(WRITE "${FIXTURE}/game.json" [=[{"$ref":"config/main.json"}]=])
+    file(WRITE "${FIXTURE}/config/main.json" "${valid}")
+    file(WRITE "${FIXTURE}/data/character.json" [=[{"skill":{"$ref":"skills/A.json"}}]=])
+    file(WRITE "${FIXTURE}/data/skills/A.json" [=[{"$type":"skill","$id":"A","data":{"damage":500}}]=])
+    file(WRITE "${FIXTURE}/scripts/tick.lua" [=[
+function on_sim_summary(s)
+    local bytes = assert(engine.read_json("data/character.json"))
+    assert(bytes:find("$ref", 1, true))
+    local a, why = engine.read_json_table("data/character.json")
+    if not a then return why end
+    assert(a.skill.damage == 500)
+    return "RESOLVED_BY_RUNNER_AND_LUA"
+end
+]=])
+    check_run("${FIXTURE}" TRUE "RESOLVED_BY_RUNNER_AND_LUA")
+    file(WRITE "${FIXTURE}/data/skills/A.json" [=[{"$ref":"../character.json"}]=])
+    check_run("${FIXTURE}" TRUE "cyclic reference")
+    file(WRITE "${FIXTURE}/game.json" [=[{"$ref":"../outside.json"}]=])
+    check_run("${FIXTURE}" FALSE "reference leaves project root")
+elseif(CASE STREQUAL "standalone")
     file(WRITE "${FIXTURE}/game.json" "${valid}")
     file(WRITE "${FIXTURE}/scripts/tick.lua" [=[
 local calls = 0
@@ -105,7 +126,7 @@ elseif(CASE STREQUAL "action_effects")
 {"schema":1,"effects":{"arc":{"shape":"slash","rgb":65535,"life_ticks":12}},
  "characters":{"7":{"model":"assets/placeholder.glb",
  "animations":{"idle":"idle","walk":"walk","attack":"attack","hit":"hit","ko":"ko"},
- "action_effects_authority":true,"action_effects":{"1":[{"effect":"arc","start_tick":12,"offset_cm":[15,140,48],
+ "action_effects_authority":true,"action_effects":{"1":[{"effect":"arc","start_tick":12,"opacity_percent":43,"offset_cm":[15,140,48],
  "rotation_ppm":[707107,0,0,707107],"sweep_degrees":-52,"scale_percent":115}]}}}}
 ]=])
     file(WRITE "${FIXTURE}/presentation.json" "${present}")
@@ -118,10 +139,29 @@ elseif(CASE STREQUAL "action_effects")
     check_action_error([=["effect":"arc"]=] [=["effect":"missing"]=] "unregistered effect cue")
     check_action_error("[707107,0,0,707107]" "[0,0,0,0]" "normalized XYZW quaternion")
     check_action_error("[15,140,48]" "[15,140,501]" "component outside supported range")
+    string(REPLACE [=["shape":"slash"]=] [=["shape":"slash_triple"]=] triple "${present}")
+    file(WRITE "${FIXTURE}/presentation.json" "${triple}")
+    check_run("${FIXTURE}" TRUE "WATERENGINE_GAME_OK id=second_game")
+    check_action_error([=["shape":"slash"]=] [=["shape":"arbitrary-mesh"]=] "expected spark, ring, slash, slash_triple, impact_burst, spark_spray, or sprite")
+    check_action_error([=["opacity_percent":43]=] [=["opacity_percent":101]=] "opacity_percent")
+    check_action_error([=["opacity_percent":43]=] [=["opacity_percent":-1]=] "opacity_percent")
+    check_action_error([=["opacity_percent":43]=] [=["opacity_percent":"43"]=] "opacity_percent")
     check_action_error([=["start_tick":12]=] [=["start_tick":-1]=] "start_tick")
     check_action_error([=["action_effects":{"1"]=] [=["action_effects":{"01"]=] "canonical skill IDs")
     check_action_error([=["action_effects_authority":true]=] [=["action_effects_authority":"true"]=] "action_effects_authority")
     check_action_error([=["action_effects":{"1"]=] [=["not_action_effects":{"1"]=] "requires authored action_effects")
+    # W4 v2: curves, velocity/stretch and layered effects parse; bad refs/cycles reject.
+    string(REPLACE [==[{"schema":1,"effects":{]==]
+        [==[{"schema":1,"effects":{"glow":{"shape":"spark","rgb":255},]==] with_glow "${present}")
+    string(REPLACE [==["shape":"slash","rgb":65535,"life_ticks":12]==]
+        [==["shape":"slash","rgb":65535,"life_ticks":12,"rgb_end":16711680,"scale_curve":[100,150,100],"alpha_curve":[100,40,0],"velocity_cm":[120,-20,0],"stretch":true,"layers":[{"effect":"glow","delay_ticks":2,"scale_percent":80,"opacity_percent":60,"offset_cm":[0,10,-5],"yaw_degrees":15}]]==]
+        layered "${with_glow}")
+    file(WRITE "${FIXTURE}/presentation.json" "${layered}")
+    check_run("${FIXTURE}" TRUE "WATERENGINE_GAME_OK id=second_game")
+    check_action_error([==["life_ticks":12]==] [==["life_ticks":12,"layers":[{"effect":"missing"}]]==] "unknown effect reference")
+    check_action_error([==["life_ticks":12]==] [==["life_ticks":12,"layers":[{"effect":"arc"}]]==] "effect cannot layer itself")
+    check_action_error([==["life_ticks":12]==] [==["life_ticks":12,"scale_curve":[100]]==] "expected an array of 2..8 integers")
+    check_action_error([==["life_ticks":12]==] [==["life_ticks":12,"velocity_cm":[1,2]]==] "expected .x,y,z. integers")
 elseif(CASE STREQUAL "traversal")
     string(REPLACE "scripts/tick.lua" "scripts/../escape.lua" invalid "${valid}")
     file(WRITE "${FIXTURE}/game.json" "${invalid}")

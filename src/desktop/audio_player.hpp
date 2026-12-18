@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
+#include <cmath>
 #include <map>
 #include <string_view>
 #include <string>
@@ -59,6 +60,17 @@ public:
     bool bgm_playing() const { return bgmPlaying_; }
     bool has_bgm() const { return !selected_loop().empty(); }
     bool bgm_intro_active() const { return bgmIntroActive_ && !selected_intro().empty(); }
+
+    // Generic BGM-bus filter: one-pole low-pass cutoff (Hz) plus linear gain
+    // envelope. Neutral = 24000 Hz / 1.0 (exact bypass). attack_ms is used when
+    // cutoff/gain moves away from neutral, release_ms when returning toward it.
+    void set_bgm_filter(float lowpass_hz = 24000.0f, float gain = 1.0f,
+                        int attack_ms = 0, int release_ms = 0);
+    bool bgm_filter_active() const {
+        return targetCutoffHz_ < 23999.0f || std::abs(targetFilterGain_ - 1.0f) > 1e-4f;
+    }
+    float bgm_filter_cutoff_hz() const { return currentCutoffHz_; }
+    float bgm_filter_gain() const { return currentFilterGain_; }
 
     // Sets Master, SFX, and BGM gains clamped to [0, 1] (ignores non-finite inputs).
     void set_volumes(float master, float sfx, float bgm);
@@ -118,6 +130,11 @@ private:
     float bgmVolume_ = 0.65f;
     std::vector<ActiveVoice> voices_;
     std::map<std::string, std::vector<float>, std::less<>> named_;
+    float targetCutoffHz_ = 24000.0f, currentCutoffHz_ = 24000.0f;
+    float targetFilterGain_ = 1.0f, currentFilterGain_ = 1.0f;
+    float cutoffStep_ = 0.0f, filterGainStep_ = 0.0f;
+    size_t filterRampRemaining_ = 0;
+    float lowpassState_ = 0.0f;
 };
 
 } // namespace desktop

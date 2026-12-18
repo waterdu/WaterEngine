@@ -154,6 +154,17 @@
       ]
     },
     {
+      "name": "SceneModelCue",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"integer"},{"name":"model","type":"integer"},
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"yaw_deg","type":"number?"},{"name":"scale","type":"number?"},
+        {"name":"clip","type":"string?"},{"name":"tick","type":"integer?"},
+        {"name":"loop","type":"boolean?"},{"name":"pbr","type":"boolean?"}
+      ]
+    },
+    {
       "name": "UiFrameOptions",
       "exact": true,
       "fields": [
@@ -162,6 +173,7 @@
         {"name":"preview_rotation","type":"PreviewRotation?"},
         {"name":"material_fabric","type":"MaterialFabric[]?"},
         {"name":"preview_arena","type":"string?"},
+        {"name":"scene_models","type":"SceneModelCue[]?"},
         {"name":"preview_epoch","type":"integer?"},
         {"name":"preview_paused","type":"boolean?"},
         {"name":"preview_deferred","type":"boolean?"},
@@ -184,6 +196,46 @@
         {"name":"duration_ticks","type":"integer?"},
         {"name":"hold_ticks","type":"integer?"},
         {"name":"easing","type":"(\"linear\"|\"smoothstep\")?"}
+      ]
+    },
+    {
+      "name": "CameraOverlayOptions",
+      "exact": true,
+      "fields": [
+        {"name":"shake_intensity","type":"number?"},
+        {"name":"shake_ms","type":"integer?"},
+        {"name":"fov_delta_deg","type":"number?"},
+        {"name":"fov_ms","type":"integer?"},
+        {"name":"easing","type":"(\"linear\"|\"smoothstep\")?"}
+      ]
+    },
+    {
+      "name": "ScreenFxOptions",
+      "exact": true,
+      "fields": [
+        {"name":"exposure","type":"number?"},
+        {"name":"contrast","type":"number?"},
+        {"name":"saturation","type":"number?"},
+        {"name":"filter_r","type":"number?"},
+        {"name":"filter_g","type":"number?"},
+        {"name":"filter_b","type":"number?"},
+        {"name":"vignette","type":"number?"},
+        {"name":"chromatic","type":"number?"},
+        {"name":"lens_distortion","type":"number?"},
+        {"name":"grain","type":"number?"},
+        {"name":"flash_rgb","type":"integer?"},
+        {"name":"flash_alpha","type":"number?"},
+        {"name":"weight","type":"number?"}
+      ]
+    },
+    {
+      "name": "AudioFilterOptions",
+      "exact": true,
+      "fields": [
+        {"name":"lowpass_hz","type":"number?"},
+        {"name":"gain_percent","type":"number?"},
+        {"name":"attack_ms","type":"integer?"},
+        {"name":"release_ms","type":"integer?"}
       ]
     },
     {
@@ -219,7 +271,9 @@
         {"name":"skill_slot","type":"integer?"},
         {"name":"serial","type":"integer"},
         {"name":"action_tick","type":"integer"},
-        {"name":"contact","type":"boolean"}
+        {"name":"contact","type":"boolean"},
+        {"name":"dodge","type":"boolean"},
+        {"name":"perfect_dodge","type":"boolean"}
       ]
     },
     {
@@ -312,6 +366,16 @@
         {"name":"y","type":"integer?"},
         {"name":"locomotion","type":"integer?"},
         {"name":"grounded","type":"boolean?"}
+      ]
+    },
+    {
+      "name": "AuthorUiInput",
+      "exact": true,
+      "fields": [
+        {"name":"first","type":"integer?"},
+        {"name":"failed","type":"integer?"},
+        {"name":"window","type":"DesktopWindowState?"},
+        {"name":"touch","type":"boolean"}
       ]
     },
     {
@@ -450,6 +514,36 @@
           ]
         },
         {
+          "name": "set_camera_overlay",
+          "params": [
+            { "name": "options", "type": "CameraOverlayOptions?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "set_screen_fx",
+          "params": [
+            { "name": "options", "type": "ScreenFxOptions?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
+          "name": "set_audio_filter",
+          "params": [
+            { "name": "options", "type": "AudioFilterOptions?" }
+          ],
+          "returns": [
+            { "name": "ok",  "type": "boolean" },
+            { "name": "err", "type": "string?" }
+          ]
+        },
+        {
           "name": "spawn_vfx",
           "params": [
             { "name": "vfx_id", "type": "string" },
@@ -537,6 +631,11 @@
         },
         {
           "name": "material_fabric_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "scene_models_version",
           "params": [],
           "returns": [{"name":"version","type":"integer"}]
         },

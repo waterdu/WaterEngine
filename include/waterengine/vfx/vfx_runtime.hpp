@@ -24,7 +24,7 @@ enum class MeshShape : uint8_t {
     Crescent = 2,
     Octahedron = 3,
     Disc = 4,
-    Prism4, Prism6, Prism8, Prism12,
+    Prism4, Prism6, Prism8, Prism12, SlashTriple,
 };
 
 enum class BlendMode : uint8_t {

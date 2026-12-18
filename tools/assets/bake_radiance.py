@@ -169,14 +169,21 @@ def filtered(src,d,samples):
     return r/total,g/total,b/total
 
 
-def bake(src,dest,side,reflection,sample_count):
+def lod_to_roughness(level, levels, convention):
+    x=level/max(1,levels-1)
+    # Invert Filament v1.81.2's perceptual roughness -> normalized LOD
+    # r(2-r). Keep original linear behavior for existing bake recipes.
+    return 1-math.sqrt(1-x) if convention=="filament" else x
+
+
+def bake(src,dest,side,reflection,sample_count,convention="legacy-linear"):
     levels=side.bit_length()
     result=bytearray(MAGIC+struct.pack("<13I",0x04030201,0x8c3b,4,0x1907,0x8c3a,0x1907,
                                        side,side,0,0,6,levels,0))
     for level in range(levels):
         n=side>>level
         result.extend(struct.pack("<I",n*n*4))
-        rough=level/max(1,levels-1)
+        rough=lod_to_roughness(level,levels,convention)
         samples=ggx(rough,sample_count) if reflection and level else None
         for f in range(6):
             for j in range(n):
@@ -207,8 +214,12 @@ def main():
     a.add_argument("--kind",required=True,choices=["sky","reflections"])
     a.add_argument("--face",type=int,choices=[4,8,16,32,64,128,256],default=64)
     a.add_argument("--samples",type=int,choices=[16,32,64,128,256],default=64)
+    a.add_argument("--lod-convention",choices=["legacy-linear","filament"],default="legacy-linear",
+                   help="prefilter-only roughness convention; default preserves old artifacts")
     o=a.parse_args()
-    bake(source_recipe(o.recipe) if o.recipe else source_pfm(o.panorama),o.output,o.face,o.kind=="reflections",o.samples)
+    if o.kind!="reflections" and o.lod_convention!="legacy-linear":
+        a.error("--lod-convention filament requires --kind reflections")
+    bake(source_recipe(o.recipe) if o.recipe else source_pfm(o.panorama),o.output,o.face,o.kind=="reflections",o.samples,o.lod_convention)
 
 
 if __name__=="__main__":

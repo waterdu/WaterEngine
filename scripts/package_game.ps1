@@ -83,6 +83,13 @@ if (-not $PSBoundParameters.ContainsKey('BuildDir')) { $BuildDir=Join-Path $root
 $build=ResolveOrdinary $BuildDir -Directory
 $config=Get-Content -LiteralPath (ResolveOrdinary (Join-Path $game 'game.json')) -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($config.match_module -and $config.match_module -cnotmatch '^[a-z0-9_-]{1,64}$') { throw 'PACKAGE FAIL: bad match module id' }
+$studioProfile=$config.render_profile -is [string] -and $config.render_profile -like 'studio-*-v1'
+if ($studioProfile) {
+    $buildInfo=& (ResolveOrdinary (Join-Path $build 'waterengine_runner.exe')) --build-info
+    if ($LASTEXITCODE -ne 0 -or ($buildInfo -join ' ') -notmatch '(?:[=,])studio-render-profile-v1(?:,|$)') {
+        throw 'PACKAGE FAIL: Studio render profile requires studio-render-profile-v1'
+    }
+}
 if (-not $PluginDir) { $PluginDir=Join-Path $build 'plugins' }
 $runtime=@('waterengine_runner.exe','SDL3.dll','hud_overlay.filamat','arena_floor.filamat','toon.filamat','toon_alpha.filamat')
 # Optional in older SDKs, part of current desktop builds.
@@ -119,6 +126,23 @@ if ($AssetAllowlist) {
         $allow[$entry.path]=$entry.sha256.ToLowerInvariant()
     }
 }
+$radiance=@{}
+# KTX1 is only the renderer's already-supported scene cubemap, not an arbitrary
+# second texture format. The staged Runner validates mip spans and packed pixels.
+if ($config.presentation -is [string] -and $config.presentation -cnotmatch '(^|/)\.' -and
+    $config.presentation -cmatch '^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*\.json$') {
+    $present=Get-Content -LiteralPath (ResolveOrdinary (Join-Path $game $config.presentation)) -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($present.levels) {
+        foreach ($level in $present.levels.PSObject.Properties) {
+            $r=$level.Value.environment.radiance
+            foreach ($rel in @($r.sky,$r.reflections,$r.mobile_sky)) {
+                if ($rel -is [string] -and $rel -cmatch '^assets/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.ktx$' -and $rel -cnotmatch '(^|/)\.') {
+                    $radiance[$rel]=$true
+                }
+            }
+        }
+    }
+}
 $files=@(ContentFiles $game)
 $media=0
 foreach ($item in $files) {
@@ -126,7 +150,19 @@ foreach ($item in $files) {
     if ($rel -match '(^|/)\.') { throw "PACKAGE FAIL: hidden author path $rel" }
     $ext=$item.Extension.ToLowerInvariant()
     if ($ext -in '.lua','.json') { continue }
-    if (-not $rel.StartsWith('assets/') -or $ext -notin '.glb','.wav','.ogg','.png','.jpg','.jpeg','.webp','.bmp','.ktx2','.ttf','.otf','.ico') {
+    $isSceneKtx=$ext -ceq '.ktx' -and $radiance.ContainsKey($rel)
+    if ($isSceneKtx) {
+        $header=[byte[]]::new(12)
+        $stream=[IO.File]::OpenRead($item.FullName)
+        try {
+            if ($stream.Length -lt 64 -or $stream.Length -gt 8500000 -or $stream.Read($header,0,12) -ne 12 -or
+                [BitConverter]::ToString($header) -cne 'AB-4B-54-58-20-31-31-BB-0D-0A-1A-0A') {
+                throw "PACKAGE FAIL: expected a bounded scene KTX1 cubemap: $rel"
+            }
+        } finally { $stream.Dispose() }
+    }
+    if (-not $rel.StartsWith('assets/') -or (-not $isSceneKtx -and
+        $ext -notin '.glb','.wav','.ogg','.png','.jpg','.jpeg','.webp','.bmp','.ktx2','.ttf','.otf','.ico')) {
         throw "PACKAGE FAIL: author tree may contain only Lua, JSON and assets: $rel"
     }
     if ($AssetAllowlist -and (-not $allow.ContainsKey($rel) -or $allow[$rel] -cne (PackageHash $item.FullName))) {
@@ -173,6 +209,11 @@ if ($LASTEXITCODE -ne 0) { throw 'PACKAGE FAIL: install/ABI self-test failed' }
 if ($VerifyGraphics) {
     & $runner --game (Join-Path $out.path 'game') @native --desktop-smoke --verify-install
     if ($LASTEXITCODE -ne 0) { throw 'PACKAGE FAIL: graphics self-test failed' }
+    if ($studioProfile) {
+        & $runner --game (Join-Path $out.path 'game') @native --desktop-smoke
+        if ($LASTEXITCODE -ne 0) { throw 'PACKAGE FAIL: authored Studio scene failed to render' }
+    }
+
 }
 $m=[ordered]@{schema=1;platform='windows-x64';engine=[string]$v;game=[string]$config.id;match_module=[string]$config.match_module
     match_abi=$(if ($config.match_module) {1} else {0}); reviewed_media=[bool]$AssetAllowlist; graphics_probe=[bool]$VerifyGraphics; files=(HashIndex $out.path)}

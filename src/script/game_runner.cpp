@@ -1,3 +1,4 @@
+#include "waterengine/config/json_ref_resolver.hpp"
 #include "waterengine/config/strict_json.hpp"
 #include "waterengine/config/atomic_save.hpp"
 #include "waterengine/lua_host.hpp"
@@ -8,6 +9,8 @@
 #include "runner_presentation.hpp"
 #include "waterengine/runner/projectile_atlas.hpp"
 #include "runner_radiance.hpp"
+#include "author_ui_preview.hpp"
+#include "waterengine/runner/render_profile.hpp"
 #ifdef __ANDROID__
 #include "android_window.hpp"
 #endif
@@ -56,6 +59,7 @@ struct Game {
     int width = 0;
     int height = 0;
     bool frame_rate_overlay=false;
+    waterengine::runner::RenderProfile render_profile=waterengine::runner::RenderProfile::legacy;
 };
 
 [[noreturn]] void fail(std::string field, std::string message) {
@@ -173,6 +177,11 @@ Game parse_game(std::string_view content) {
         if(!fps->second.is_bool()) fail("game.json.frame_rate_overlay","expected boolean");
         game.frame_rate_overlay=fps->second.as_bool();
     }
+    if (object.contains("render_profile")) {
+        const auto profile=waterengine::runner::parse_render_profile(read_string(object,"render_profile",40));
+        if (!profile) fail("game.json.render_profile","unknown profile (expected legacy or a supported studio-*-v1 name)");
+        game.render_profile=*profile;
+    }
     const auto& window = required(object, "window", "game.json.");
     if (!window.is_object()) fail("game.json.window", "expected an object");
     const auto dimension = [&](const char* key) {
@@ -214,6 +223,26 @@ std::string read_project_file(const fs::path& root, const fs::path& relative,
     content.resize(n);
     if (content.starts_with("\xef\xbb\xbf")) content.erase(0, 3);
     return content;
+}
+
+std::string read_project_json(const fs::path& root,const fs::path& relative,std::string_view label,size_t limit) {
+    auto text=read_project_file(root,relative,label,limit);
+    // The data without a candidate key follows the exact historical read path,
+    // retaining byte identity for native content fingerprints.
+    if(text.find(R"("$ref")")==std::string::npos && text.find(R"(\u)")==std::string::npos) return text;
+    JsonValue parsed;
+    std::string field,why;
+    auto source=std::string_view(text);
+    if(source.starts_with("\xef\xbb\xbf")) source.remove_prefix(3);
+    if(!waterengine::config::parse_strict_json(source,parsed,field,why))
+        fail(std::string(label)+" "+field,why);
+    bool changed=false;
+    if(!waterengine::config::resolve_json_refs(root, relative, parsed, why, &changed))
+        fail(std::string(label),why);
+    if(!changed) return text;
+    text=waterengine::config::encode_json_tree(parsed);
+    if(text.size()>limit) fail(std::string(label),"expanded JSON exceeds this reader's byte limit");
+    return text;
 }
 
 fs::path project_file(const fs::path& root, const fs::path& relative, std::string_view label) {
@@ -309,7 +338,7 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
             }
         }
     };
-    const auto text = read_project_file(root, fs::u8path(relative), label, 64 * 1024);
+    const auto text = read_project_json(root, fs::u8path(relative), label, 64 * 1024);
     JsonValue data;
     std::string field, reason;
     if (!waterengine::config::parse_strict_json(text, data, field, reason)) fail(label + " " + field, reason);
@@ -343,19 +372,109 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
             const auto k = "effects." + id;
             if (!valid_id(id) || p.effects.size() >= 32) fail_field(k,"expected one of at most 32 effect IDs");
             const auto& v = object(value,k);
-            fields(v,k,{"shape","rgb","size_cm","life_ticks","rise_cm"});
+            fields(v,k,{"shape","rgb","rgb_end","size_cm","life_ticks","rise_cm","texture","frames","frame_ticks",
+                        "scale_start_percent","scale_end_percent","alpha_start_percent","alpha_end_percent","additive",
+                        "scale_curve","alpha_curve","velocity_cm","stretch","layers"});
             EffectDefinition effect;
             if (const auto shape = v.find("shape"); shape != v.end()) {
                 const auto& name = string(shape->second,k + ".shape");
                 if (name == "ring") effect.shape = EffectDefinition::Shape::ring;
                 else if (name == "slash") effect.shape = EffectDefinition::Shape::slash;
-                else if (name != "spark") fail_field(k + ".shape","expected spark, ring, or slash");
+                else if (name == "slash_triple") effect.shape = EffectDefinition::Shape::slash_triple;
+                else if (name == "impact_burst") effect.shape = EffectDefinition::Shape::impact_burst;
+                else if (name == "spark_spray") effect.shape = EffectDefinition::Shape::spark_spray;
+                else if (name == "sprite") effect.shape = EffectDefinition::Shape::sprite;
+                else if (name != "spark") fail_field(k + ".shape","expected spark, ring, slash, slash_triple, impact_burst, spark_spray, or sprite");
             }
             effect.rgb = integer(v,"rgb",k,0xffffff,0,0xffffff);
+            effect.rgb_end = integer(v,"rgb_end",k,int(effect.rgb),0,0xffffff);
             effect.size_cm = integer(v,"size_cm",k,100,10,500);
             effect.life_ticks = integer(v,"life_ticks",k,15,1,180);
             effect.rise_cm = integer(v,"rise_cm",k,45,-200,200);
+            effect.frames = integer(v,"frames",k,1,1,8);
+            effect.frame_ticks = integer(v,"frame_ticks",k,0,0,180);
+            effect.scale_start = float(integer(v,"scale_start_percent",k,100,10,300)) * .01f;
+            effect.scale_end = float(integer(v,"scale_end_percent",k,100,10,300)) * .01f;
+            effect.alpha_start = float(integer(v,"alpha_start_percent",k,100,0,100)) * .01f;
+            effect.alpha_end = float(integer(v,"alpha_end_percent",k,0,0,100)) * .01f;
+            effect.additive = boolean(v,"additive",k,true);
+            const auto read_curve = [&](const char* key, int lo, int hi, std::vector<int>& out) {
+                const auto it = v.find(key);
+                if (it == v.end()) return;
+                const auto& arr = it->second;
+                if (!arr.is_array() || arr.as_array().size() < 2 || arr.as_array().size() > 8)
+                    fail_field(k + "." + key, "expected an array of 2..8 integers");
+                for (const auto& x : arr.as_array()) {
+                    if (!x.is_int() || x.as_int() < lo || x.as_int() > hi)
+                        fail_field(k + "." + key, "curve value outside supported range");
+                    out.push_back(int(x.as_int()));
+                }
+            };
+            read_curve("scale_curve", 10, 300, effect.scale_curve);
+            read_curve("alpha_curve", 0, 100, effect.alpha_curve);
+            if (const auto it = v.find("velocity_cm"); it != v.end()) {
+                if (!it->second.is_array() || it->second.as_array().size() != 3)
+                    fail_field(k + ".velocity_cm", "expected [x,y,z] integers");
+                for (size_t c = 0; c < 3; ++c) {
+                    const auto& x = it->second.as_array()[c];
+                    if (!x.is_int() || x.as_int() < -2000 || x.as_int() > 2000)
+                        fail_field(k + ".velocity_cm", "velocity outside -2000..2000 cm/s");
+                    effect.velocity_cm[c] = int(x.as_int());
+                }
+            }
+            effect.stretch = boolean(v,"stretch",k,false);
+            if (const auto it = v.find("layers"); it != v.end()) {
+                if (!it->second.is_array() || it->second.as_array().empty() || it->second.as_array().size() > 5)
+                    fail_field(k + ".layers", "expected an array of 1..5 effect layers");
+                for (size_t li = 0; li < it->second.as_array().size(); ++li) {
+                    const auto lk = k + ".layers[" + std::to_string(li) + "]";
+                    const auto& lv = object(it->second.as_array()[li], lk);
+                    fields(lv,lk,{"effect","delay_ticks","scale_percent","opacity_percent","offset_cm","yaw_degrees"});
+                    EffectLayer layer;
+                    layer.effect = string(required(lv,"effect",lk + "."), lk + ".effect");
+                    if (!valid_id(layer.effect)) fail_field(lk + ".effect", "invalid effect reference");
+                    layer.delay_ticks = integer(lv,"delay_ticks",lk,0,0,180);
+                    layer.scale_percent = integer(lv,"scale_percent",lk,100,10,300);
+                    layer.opacity_percent = integer(lv,"opacity_percent",lk,100,0,100);
+                    layer.yaw_degrees = integer(lv,"yaw_degrees",lk,0,-360,360);
+                    if (const auto o = lv.find("offset_cm"); o != lv.end()) {
+                        if (!o->second.is_array() || o->second.as_array().size() != 3)
+                            fail_field(lk + ".offset_cm", "expected [x,y,z] integers");
+                        for (size_t c = 0; c < 3; ++c) {
+                            const auto& x = o->second.as_array()[c];
+                            if (!x.is_int() || x.as_int() < -500 || x.as_int() > 500)
+                                fail_field(lk + ".offset_cm", "offset outside -500..500 cm");
+                            layer.offset_cm[c] = int(x.as_int());
+                        }
+                    }
+                    effect.layers.push_back(std::move(layer));
+                }
+            }
+            if (effect.shape == EffectDefinition::Shape::sprite) {
+                if (v.find("texture") == v.end()) fail_field(k + ".texture","sprite effects require a texture");
+                effect.texture = asset(v.at("texture"),k + ".texture",".png");
+            } else if (v.find("texture") != v.end()) {
+                fail_field(k + ".texture","texture is only valid for shape sprite");
+            }
             p.effects.emplace(id,effect);
+        }
+        // Resolve layer references after every effect exists and reject cycles / deep stacks.
+        for (const auto& [id, effect] : p.effects) {
+            for (const auto& layer : effect.layers) {
+                if (!p.effects.contains(layer.effect))
+                    fail_field("effects." + id + ".layers", "unknown effect reference");
+                if (layer.effect == id)
+                    fail_field("effects." + id + ".layers", "effect cannot layer itself");
+            }
+            const auto visit = [&](auto&& self, const std::string& current, int depth) -> void {
+                if (depth > 3) fail_field("effects." + id + ".layers", "effect layer stack is too deep");
+                for (const auto& layer : p.effects.at(current).layers) {
+                    if (layer.effect == id)
+                        fail_field("effects." + id + ".layers", "effect layer cycle");
+                    self(self, layer.effect, depth + 1);
+                }
+            };
+            visit(visit, id, 0);
         }
     }
     if (const auto markers = top.find("seat_marker_rgb"); markers != top.end()) {
@@ -389,8 +508,23 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
             else if (name=="graze") id=WE_PRESENT_EVENT_GRAZE;
             else fail_field(key,"expected a hit, block, or graze mapping");
             const auto& v=object(value,key);
-            fields(v,key,{"effect","audio","gain_percent","socket","socket_actor"});
+            fields(v,key,{"effect","audio","gain_percent","socket","socket_actor",
+                          "shake_amplitude_milli","shake_duration_ms","flash_rgb",
+                          "flash_alpha_percent","flash_duration_ms","chromatic_shift_percent",
+                          "lens_distortion_percent","post_duration_ms","hit_stop_extra_frames",
+                          "impact_particle_speed_percent","impact_slow_ms"});
             waterengine::runner::CombatFeedback out;
+            out.shake_amplitude_milli=integer(v,"shake_amplitude_milli",key,350,0,2000);
+            out.shake_duration_ms=integer(v,"shake_duration_ms",key,120,0,800);
+            out.flash_rgb=uint32_t(integer(v,"flash_rgb",key,0xffffff,0,0xffffff));
+            out.flash_alpha_percent=integer(v,"flash_alpha_percent",key,14,0,100);
+            out.flash_duration_ms=integer(v,"flash_duration_ms",key,80,0,800);
+            out.chromatic_shift_percent=integer(v,"chromatic_shift_percent",key,55,0,100);
+            out.lens_distortion_percent=integer(v,"lens_distortion_percent",key,-22,-100,100);
+            out.post_duration_ms=integer(v,"post_duration_ms",key,120,0,800);
+            out.hit_stop_extra_frames=integer(v,"hit_stop_extra_frames",key,0,0,12);
+            out.impact_particle_speed_percent=integer(v,"impact_particle_speed_percent",key,12,10,300);
+            out.impact_slow_ms=integer(v,"impact_slow_ms",key,80,0,800);
             if (const auto effect=v.find("effect");effect!=v.end()) {
                 out.effect=string(effect->second,key+".effect");
                 if (!p.effects.contains(out.effect)) fail_field(key+".effect","unregistered effect cue");
@@ -545,7 +679,7 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
                     if (spec.min_eye_y || spec.max_eye_y) fail_field(section,"cannot combine surface probe and eye planes");
                     SeatFollowSurface surface;
                     waterengine::level::ManifestError err;
-                    if (!waterengine::level::parse_level_manifest(read_project_file(root,fs::u8path(source),
+                    if (!waterengine::level::parse_level_manifest(read_project_json(root,fs::u8path(source),
                             section+".level_manifest",1024*1024),surface.world,err))
                         fail(label+"."+section+".level_manifest",err.field+": "+err.reason);
                     if (k!="levels."+surface.world.id) fail_field(section+".level_manifest","level ID mismatch");
@@ -604,9 +738,58 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
             l.camera = std::move(camera);
         }
         if (const auto env=v.find("environment");env!=v.end()) {
+            // Strict JSON is integer-only, so baked SH coefficients are stored as
+            // fixed-point integers (value = coefficient * scale) with 6+ digits.
+            const auto parse_irradiance=[&](std::string_view data,const std::string& context,
+                                             std::array<std::array<float,3>,9>* out) {
+                JsonValue value;
+                std::string field,reason;
+                if (!waterengine::config::parse_strict_json(data,value,field,reason) || !value.is_object())
+                    fail(context,"invalid irradiance SH JSON");
+                const auto& obj=value.as_object();
+                for (const auto& [name,_]:obj)
+                    if (name!="bands" && name!="scale" && name!="sh")
+                        fail(context+"."+name,"unknown field");
+                const auto get_int=[&](const char* key)->std::int64_t {
+                    const auto it=obj.find(key);
+                    if (it==obj.end() || !it->second.is_int()) fail(context+"."+key,"expected integer");
+                    return it->second.as_int();
+                };
+                if (get_int("bands")!=3) fail(context+".bands","expected 3");
+                const auto scale=get_int("scale");
+                if (scale<1000 || scale>100000000) fail(context+".scale","expected integer 1000..100000000");
+                const auto rows=obj.find("sh");
+                if (rows==obj.end() || !rows->second.is_array() || rows->second.as_array().size()!=9)
+                    fail(context+".sh","expected nine RGB coefficients");
+                std::array<std::array<float,3>,9> result{};
+                size_t i=0;
+                for (const auto& row:rows->second.as_array()) {
+                    if (!row.is_array() || row.as_array().size()!=3)
+                        fail(context+".sh["+std::to_string(i)+"]","expected three integers");
+                    for (size_t c=0;c<3;++c) {
+                        const auto& x=row.as_array()[c];
+                        if (!x.is_int() || std::abs(x.as_int())>32LL*scale)
+                            fail(context+".sh["+std::to_string(i)+"]","coefficient outside range");
+                        result[i][c]=float(double(x.as_int())/double(scale));
+                    }
+                    ++i;
+                }
+                const float lum=.2126f*result[0][0]+.7152f*result[0][1]+.0722f*result[0][2];
+                if (!(lum>.001f && lum<16.f)) fail(context+".sh[0]","mean diffuse luminance outside range");
+                if (out) *out=result;
+            };
             l.environment=parse_scene_environment(env->second,k+".environment",object,fields,integer,fail_field,
                 [&](const JsonValue& v,const std::string& key,bool reflection) {
                     const auto& rel=string(v,key);
+                    if (key.ends_with(".irradiance")) {
+                        if (!rel.starts_with("assets/") || !rel.ends_with(".json") || !valid_relative(rel))
+                            fail_field(key,"expected project-relative assets/*.json");
+                        const auto context=key+" ("+rel+")";
+                        const auto path=project_file(root,fs::u8path(rel),context);
+                        const auto data=read_project_file(root,fs::u8path(rel),context,4096);
+                        parse_irradiance(data,context,nullptr);
+                        return path;
+                    }
                     if (!rel.starts_with("assets/") || !rel.ends_with(".ktx") || !valid_relative(rel))
                         fail_field(key,"expected project-relative assets/*.ktx");
                     const auto context=label+"."+key+" ("+rel+")";
@@ -614,8 +797,17 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
                     RadianceLayout layout;
                     std::string error;
                     if (!parse_radiance_ktx(data,reflection,layout,error)) fail(context,error);
+                    if(key.ends_with(".mobile_sky") && layout.mips[0].side>256)
+                        fail(context,"mobile sky must have face side at most 256");
                     return project_file(root,fs::u8path(rel),context);
                 });
+            if (l.environment && l.environment->radiance && !l.environment->radiance->irradiance.empty()) {
+                auto& radiance=*l.environment->radiance;
+                const auto context=k+".environment.radiance.irradiance";
+                const auto data=read_project_file(root,radiance.irradiance,context,4096);
+                parse_irradiance(data,context,&radiance.irradiance_sh);
+                radiance.has_irradiance_sh=true;
+            }
             if (l.environment->pbr && !l.material_overrides.empty())
                 fail_field(k+".material_overrides","Toon-only; author PBR parameters in the level GLB");
         }
@@ -754,13 +946,15 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
                 for (const auto& entry:value.as_array()) {
                     const auto path=key+"."+std::to_string(list.size());
                     const auto& cue=object(entry,path);
-                    fields(cue,path,{"effect","start_tick","offset_cm","rotation_ppm","sweep_degrees","scale_percent"});
+                    fields(cue,path,{"effect","start_tick","offset_cm","rotation_ppm","sweep_degrees","scale_percent","opacity_percent"});
                     ActionEffectCue a;
                     a.effect=string(required(cue,"effect",label+"."+path+"."),path+".effect");
                     if (!p.effects.contains(a.effect)) fail_field(path+".effect","unregistered effect cue");
                     a.start_tick=uint32_t(integer(cue,"start_tick",path,0,0,3600));
                     a.sweep_degrees=integer(cue,"sweep_degrees",path,0,-180,180);
                     a.scale_percent=integer(cue,"scale_percent",path,100,10,300);
+                    if (cue.contains("opacity_percent"))
+                        a.opacity_percent=integer(cue,"opacity_percent",path,0,0,100);
                     const auto vec=[&](const char* name,auto& out,int limit,double divisor) {
                         const auto it=cue.find(name);
                         if (it==cue.end()) return;
@@ -866,6 +1060,31 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
                 c.animation_playback[slot] = x;
             }
         }
+        if (const auto springs = v.find("spring_bones"); springs != v.end()) {
+            const auto field = k + ".spring_bones";
+            const auto& arr = springs->second;
+            if (!arr.is_array() || arr.as_array().size() > 12)
+                fail_field(field, "expected an array of at most 12 spring bone chains");
+            for (size_t ci = 0; ci < arr.as_array().size(); ++ci) {
+                const auto lk = field + "[" + std::to_string(ci) + "]";
+                const auto& sv = object(arr.as_array()[ci], lk);
+                fields(sv, lk, {"root","bones","stiffness_percent","drag_percent","gravity_percent",
+                                "radius_cm","max_angle_deg"});
+                SpringBoneVisual chain;
+                chain.root = string(required(sv,"root",lk + "."), lk + ".root");
+                const auto& b = required(sv,"bones",lk + ".");
+                if (!b.is_array() || b.as_array().empty() || b.as_array().size() > 12)
+                    fail_field(lk + ".bones", "expected 1..12 bone names");
+                for (const auto& x : b.as_array())
+                    chain.bones.push_back(string(x, lk + ".bones"));
+                chain.stiffness_percent = integer(sv,"stiffness_percent",lk,25,0,100);
+                chain.drag_percent = integer(sv,"drag_percent",lk,15,0,100);
+                chain.gravity_percent = integer(sv,"gravity_percent",lk,100,0,200);
+                chain.radius_cm = integer(sv,"radius_cm",lk,2,0,50);
+                chain.max_angle_degrees = integer(sv,"max_angle_deg",lk,0,0,180);
+                c.spring_bones.push_back(std::move(chain));
+            }
+        }
     }
     if (native_assets && !initial_level.empty() && !p.levels.contains(initial_level))
         fail_field("levels." + initial_level, "default level missing");
@@ -876,7 +1095,7 @@ waterengine::runner::Presentation read_presentation(const fs::path& root,
 // Runtimes are not allowed to traverse author paths from inside native plugins.
 std::string cook_catalog(const fs::path& root, const Game& game) {
     if (game.catalog.empty()) return {};
-    const auto text = read_project_file(root, fs::u8path(game.catalog), game.catalog, 32 * 1024);
+    const auto text = read_project_json(root, fs::u8path(game.catalog), game.catalog, 32 * 1024);
     JsonValue value;
     std::string field, why;
     if (!waterengine::config::parse_strict_json(text, value, field, why) || !value.is_object())
@@ -893,7 +1112,7 @@ std::string cook_catalog(const fs::path& root, const Game& game) {
             !valid_relative(v.as_string()) || !v.as_string().ends_with(".json"))
             fail(game.catalog + ".characters", "invalid character JSON path");
         const auto& path = v.as_string();
-        const auto role = read_project_file(root, fs::u8path(path), path, 16 * 1024);
+        const auto role = read_project_json(root, fs::u8path(path), path, 16 * 1024);
         JsonValue role_json;
         if (!waterengine::config::parse_strict_json(role, role_json, field, why) || !role_json.is_object())
             fail(path + " " + field, "invalid character JSON: " + why);
@@ -906,7 +1125,7 @@ std::string cook_catalog(const fs::path& root, const Game& game) {
 
 std::string cook(const fs::path& root, const Game& game) {
     if (game.recipe_script.empty()) return {};
-    const auto text = read_project_file(root, fs::u8path(game.recipe_data), game.recipe_data, 1024 * 1024);
+    const auto text = read_project_json(root, fs::u8path(game.recipe_data), game.recipe_data, 1024 * 1024);
     JsonValue value;
     std::string field, reason;
     if (!waterengine::config::parse_strict_json(text, value, field, reason)) {
@@ -1015,7 +1234,7 @@ std::vector<desktop::RunnerPhysicalEvent> read_physical_fixture(const fs::path& 
 #endif
 
 void usage() {
-    std::cout << "Usage: waterengine_runner --game <directory> [--native] [--headless [--ticks N | --replay <file>] | --desktop-replay <file> [--replay-roster <p1> <p2>] | --desktop-flow-replay <file>] [--capture-replay <empty-dir> [--capture-from-step N] [--capture-count N] [--capture-audio] [--capture-ui-input <file>] [--capture-physical-input <file>]] [--frame-timing <new.csv> | --paced-fps-replay] [--mobile-touch-preview] [--local-direct-ui | --direct-match host|join <port> <session-key> <p1> <p2> | --peer-relay host|join <identity> <build-tag-hex> <p1> <p2>]\n";
+    std::cout << "Usage: waterengine_runner --game <directory> [--native] [--headless [--ticks N | --replay <file>] | --desktop-replay <file> [--replay-roster <p1> <p2>] | --desktop-flow-replay <file>] [--capture-replay <empty-dir> [--capture-from-step N] [--capture-count N] [--capture-audio] [--capture-ui-input <file>] [--capture-physical-input <file>]] [--frame-timing <new.csv> | --paced-fps-replay] [--mobile-touch-preview] [--ui-preview [--ui-page ID] [--ui-state ID] [--ui-language ID] [--ui-output DIR] [--ui-build ID]] [--local-direct-ui | --direct-match host|join <port> <session-key> <p1> <p2> | --peer-relay host|join <identity> <build-tag-hex> <p1> <p2>]\n";
 }
 
 void trace(const we_match_frame_v1& frame) {
@@ -1029,12 +1248,15 @@ int run(const std::vector<fs::path>& args) {
     if (args.size() == 1 && args[0] == "--version") { std::cout << waterengine::version() << '\n'; return 0; }
     if (args.size() == 1 && args[0] == "--build-info") {
         std::cout << "WATERENGINE_RUNNER version=" << waterengine::version()
-                  << " presentation=3d-fit-v1,environment-v1,playback-v1,effects-v1,canvas-image-v1,lua-flow-v1,replay-wav-v1,pointer-fixture-v1,preview-v1,round-reset-v1,audio-bus-v1,scroll-input-v1,confirmed-fx-v2,scroll-focus-guard-v1,cue-clock-v1,preview-vfx-v1,confirmed-position-v1,skill-feedback-v1,replay-frame-timing-v1,desktop-controls-v1,seat-follow-v1,socket-local-v1,desktop-ui-policy-v1,read-motion-v1,viewport-scrim-v1,direction-buttons-v1,action-age-v1,scene-atmosphere-v1,toon-slot-overrides-v1,scene-pbr-v1,level-preview-camera-v1,scene-radiance-ktx-v1,frame-rate-overlay-v1,level-ambient-animation-v1,local-direct-ui-v1,direct-startup-sample-v1,peer-relay-v1,mobile-touch-preview-v1,lua-authoritative-motion-v1" << '\n';
+                  << " presentation=3d-fit-v1,environment-v1,playback-v1,effects-v1,canvas-image-v1,lua-flow-v1,replay-wav-v1,pointer-fixture-v1,preview-v1,round-reset-v1,audio-bus-v1,scroll-input-v1,confirmed-fx-v2,scroll-focus-guard-v1,cue-clock-v1,preview-vfx-v1,confirmed-position-v1,skill-feedback-v1,replay-frame-timing-v1,desktop-controls-v1,seat-follow-v1,socket-local-v1,desktop-ui-policy-v1,read-motion-v1,viewport-scrim-v1,direction-buttons-v1,action-age-v1,scene-atmosphere-v1,toon-slot-overrides-v1,scene-pbr-v1,level-preview-camera-v1,scene-radiance-ktx-v1,frame-rate-overlay-v1,level-ambient-animation-v1,local-direct-ui-v1,direct-startup-sample-v1,peer-relay-v1,mobile-touch-preview-v1,lua-authoritative-motion-v1,action-slash-bundle-v1,weather-presentation-v1,impact-burst-v1,spark-spray-v1,desktop-sky-512-v1,scene-models-v1,studio-render-profile-v1,scene-tonemap-v1,scene-view-effects-v1,scene-antialiasing-v1,scene-irradiance-sh-v1,author-ui-preview-v1,author-ui-adapter-v1,author-ui-language-v1" << '\n';
         return 0;
     }
     if (args.size() < 2 || args[0] != "--game") { usage(); return 2; }
     bool headless = false, smoke = false, enable_native = false, explicit_ticks = false, visual_replay = false;
     bool verify_install = false, visual_flow_replay = false, paced_fps_replay=false, mobile_touch_preview=false;
+    bool author_ui=false;
+    std::string author_page,author_state,author_locale,author_build;
+    fs::path author_output;
     bool explicit_capture_start = false, explicit_capture_count = false, capture_audio = false;
     unsigned capture_start = 0, capture_count = 10000;
     unsigned ticks = 1;
@@ -1070,7 +1292,16 @@ int run(const std::vector<fs::path>& args) {
     };
     for (size_t i = 2; i < args.size(); ++i) {
         const auto& option = args[i];
-        if (option == "--headless" && !headless) headless = true;
+        if (option == "--ui-preview" && !author_ui) author_ui=true;
+        else if ((option == "--ui-page" || option == "--ui-state" || option == "--ui-language" || option == "--ui-build") && i+1<args.size()) {
+            auto& item=option=="--ui-page"?author_page:option=="--ui-state"?author_state:option=="--ui-language"?author_locale:author_build;
+            if (!item.empty()) fail("--ui-preview","duplicate option");
+            item=args[++i].string();
+            if (!valid_id(item) || item.size()>48) fail("--ui-preview","expected a short id: [a-z0-9_-]");
+        } else if (option=="--ui-output" && author_output.empty() && i+1<args.size()) {
+            author_output=args[++i];
+            if(author_output.empty()) fail("--ui-output","expected an existing output folder");
+        } else if (option == "--headless" && !headless) headless = true;
         else if (option == "--desktop-smoke" && !smoke) smoke = true;
         else if (option == "--native" && !enable_native) enable_native = true;
         else if (option == "--verify-install" && !verify_install) verify_install = true;
@@ -1161,6 +1392,14 @@ int run(const std::vector<fs::path>& args) {
             return 2;
         }
     }
+    if (!author_ui && (!author_page.empty() || !author_state.empty() || !author_locale.empty() || !author_build.empty() || !author_output.empty()))
+        fail("--ui-preview","author UI options require --ui-preview");
+    if (author_ui && (enable_native || direct || direct_ui || relay || !save_dir.empty() || !replay_path.empty() || verify_install ||
+                     (!author_state.empty() && author_page.empty()) || (headless && !author_output.empty())))
+        fail("--ui-preview","no native, network, save directory or battle replay allowed; a state requires its page");
+#ifdef __ANDROID__
+    if (author_ui) fail("--ui-preview","requires the desktop authoring host");
+#endif
     if (direct_ui && (direct || relay || !enable_native || smoke || verify_install || !replay_path.empty() ||
                     (headless && flow_replay_path.empty()))) fail("--local-direct-ui","requires native flow on a standalone desktop or flow replay");
 #ifndef _WIN32
@@ -1200,14 +1439,41 @@ int run(const std::vector<fs::path>& args) {
     if (!capture_path.empty()) std::cout << std::unitbuf;
     const auto root = fs::canonical(args[1], ec);
     if (ec || !fs::is_directory(root, ec)) fail("--game", "expected an existing project directory");
-    const auto game = parse_game(read_project_file(root, "game.json", "game.json", 64 * 1024));
+    const auto game = parse_game(read_project_json(root, "game.json", "game.json", 64 * 1024));
     std::unique_ptr<waterengine::runner::NativeMatch> match;
     std::string level, recipe;
     we_match_frame_v1 presented{};
-    const auto presentation = game.presentation.empty() ? std::nullopt :
+    auto presentation = game.presentation.empty() ? std::nullopt :
         std::optional{read_presentation(root,game.presentation,game.level,enable_native)};
+    if (game.render_profile != waterengine::runner::RenderProfile::legacy) {
+        if (!presentation || presentation->levels.empty()) {
+            fail("game.json.render_profile","a studio profile requires a presentation with a level");
+        }
+        const auto defaults=waterengine::runner::desktop_render_profile(game.render_profile);
+        for (auto& [_,level]:presentation->levels) {
+            // Explicit art direction, including Toon overrides, is never replaced.
+            if (!level.environment && level.material_overrides.empty()) {
+                waterengine::runner::SceneEnvironment e;
+                e.key_rgb=0xfff1e3; e.fill_rgb=0xd4e2f4; e.background_rgb=0x40536c;
+                e.key_yaw_degrees=-40; e.key_elevation_degrees=44;
+                e.pbr=waterengine::runner::ScenePbr{42000,16000,defaults.shadow_map,{}};
+                level.environment=std::move(e);
+            }
+            if (level.environment) {
+                auto& e=*level.environment;
+#ifdef __ANDROID__
+                const auto cap=waterengine::runner::studio_android_budget();
+                e.mobile.max_point_lights=std::min(e.mobile.max_point_lights,cap.lights);
+                e.mobile.max_shadow_map_size=std::min(e.mobile.max_shadow_map_size,cap.shadow);
+                e.mobile.sky_max_face=std::min(e.mobile.sky_max_face,cap.sky);
+                e.mobile.reflection_max_face=std::min(e.mobile.reflection_max_face,cap.reflection);
+#endif
+                if (e.pbr) e.pbr->shadow_map_size=std::min(e.pbr->shadow_map_size,defaults.shadow_map);
+            }
+        }
+    }
     waterengine::runner::VisualSelection visuals{game.level};
-    const bool use_flow = !verify_install && replay_path.empty() && !game.flow.empty();
+    const bool use_flow = !verify_install && replay_path.empty() && (author_ui || !game.flow.empty());
     if (!flow_replay_path.empty() && !use_flow) fail("--flow-replay", "requires game.json.flow_script");
     if ((direct || direct_ui || relay) && (!use_flow || !presentation)) fail("direct match","requires authored flow and presentation");
     visuals.active = enable_native && !use_flow;
@@ -1238,7 +1504,7 @@ int run(const std::vector<fs::path>& args) {
     if (enable_native) {
         if (game.module.empty() || game.level.empty()) fail("--native", "game.json must declare match_module and default_level");
         const auto relative = "data/levels/" + game.level + ".json";
-        level = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+        level = read_project_json(root, fs::u8path(relative), relative, 1024 * 1024);
         recipe = cook(root, game);
         if (!use_flow) {
             if (replay_roster) {
@@ -1268,7 +1534,7 @@ int run(const std::vector<fs::path>& args) {
     if (presentation) for (const auto& [id,_] : presentation->ui_images) host.register_ui_image(id);
     const auto root_utf8 = root.u8string();
     host.set_data_root(std::string(root_utf8.begin(), root_utf8.end()));
-    if (use_flow) {
+    if (use_flow && !author_ui) {
         if (save_dir.empty()) {
 #ifdef _WIN32
             if (const auto* base = _wgetenv(L"LOCALAPPDATA"); base && *base) save_dir = fs::path(base);
@@ -1283,12 +1549,33 @@ int run(const std::vector<fs::path>& args) {
             host.set_save_root(std::string(save_utf8.begin(), save_utf8.end()));
         }
     }
-    const auto source = read_project_file(root, fs::u8path(game.entry), "entry_script " + game.entry, 1024 * 1024);
+    // Author adapters can call the real page renderers, including private locals,
+    // without loading any adapter code on a regular game or release verification.
+    std::string review_adapter;
+    if (author_ui) {
+        const fs::path path="authoring/ui_preview.lua";
+        std::error_code adapter_ec;
+        const bool exists=fs::exists(root/path,adapter_ec);
+        if (adapter_ec) fail("--ui-preview","cannot inspect optional authoring/ui_preview.lua");
+        if (exists) review_adapter="\n\n-- authoring/ui_preview.lua\n"+
+            read_project_file(root,path,"authoring/ui_preview.lua",128 * 1024);
+    }
+    auto source = read_project_file(root, fs::u8path(game.entry), "entry_script " + game.entry, 1024 * 1024);
+    if (game.flow.empty()) source+=review_adapter;
     auto result = host.load_chunk(game.entry, source);
     if (!result.ok) fail(game.entry, result.error);
-    if (use_flow || (verify_install && !game.flow.empty())) {
-        result = host.load_chunk(game.flow, read_project_file(root, fs::u8path(game.flow), game.flow, 1024 * 1024));
+    if (!game.flow.empty() && (use_flow || verify_install)) {
+        auto flow_source=read_project_file(root, fs::u8path(game.flow), game.flow, 1024 * 1024);
+        flow_source+=review_adapter;
+        result = host.load_chunk(game.flow,flow_source);
         if (!result.ok) fail(game.flow, result.error);
+    }
+    if (author_ui) {
+        const auto boot="__we_ui_boot={page='"+author_page+"',state='"+author_state+"',locale='"+author_locale+"'}";
+        result=host.load_chunk("author-ui-options",boot);
+        if (!result.ok) fail("--ui-preview",result.error);
+        result=host.load_chunk("author-ui-gallery",waterengine::runner::author_ui_shell);
+        if (!result.ok) fail("--ui-preview",result.error);
     }
     waterengine::config::SimSummary summary{};
     summary.rules_version = 1;
@@ -1319,7 +1606,7 @@ int run(const std::vector<fs::path>& args) {
                 if (!valid_id(request) || !presentation->levels.contains(request))
                     fail("load_level " + request, "level is not registered in presentation");
                 const auto relative = "data/levels/" + request + ".json";
-                auto next = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+                auto next = read_project_json(root, fs::u8path(relative), relative, 1024 * 1024);
                 auto candidate = create(recipe, next);
                 match = std::move(candidate);
                 level = std::move(next);
@@ -1431,6 +1718,8 @@ int run(const std::vector<fs::path>& args) {
                 a.pose=waterengine::runner::animation_keys[pose];
                 a.serial=visual.action_serial[seat]; a.action_tick=visual.action_tick[seat];
                 a.contact=(visual.flags[seat]&WE_VISUAL_CONTACT_ACTIVE) != 0;
+                a.dodge=(pose==WE_POSE_DODGE);
+                a.perfect_dodge=(visual.flags[seat]&WE_VISUAL_PERFECT_DODGE) != 0;
                 if (visuals.confirmed && visuals.confirmed->action_slot[seat])
                     a.skill_slot=visuals.confirmed->action_slot[seat];
                 switch (pose) {
@@ -1528,7 +1817,16 @@ int run(const std::vector<fs::path>& args) {
             }
         }
         const auto update = host.eval_runner_update(flow_state, ui);
-        if (!update.ok) fail(game.flow, update.error);
+        if (!update.ok) fail(author_ui ? "--ui-preview" : game.flow, update.error);
+        if (author_ui) {
+            if (host.take_runner_request()) std::cout << "WATERENGINE_UI_PREVIEW_BLOCKED_RUNTIME_REQUEST\n";
+            host.clear_pending_level_id();
+            host.clear_audio_cues();
+            host.clear_anim_cues();
+            host.clear_vfx_spawns();
+            if (headless) host.clear_camera_cue();
+            return;
+        }
         flow_state.error.clear();
         if (const auto request = host.take_runner_request()) {
             try {
@@ -1541,7 +1839,7 @@ int run(const std::vector<fs::path>& args) {
                         !presentation->characters.contains(request->p1) || !presentation->characters.contains(request->p2)))
                         fail("start_match", "missing the selected scene or role in presentation manifest");
                     const auto relative = "data/levels/" + request->level + ".json";
-                    auto next_level = read_project_file(root, fs::u8path(relative), relative, 1024 * 1024);
+                    auto next_level = read_project_json(root, fs::u8path(relative), relative, 1024 * 1024);
                     auto next_recipe = cook(root, game);
                     const auto catalog = cook_catalog(root, game);
                     const we_match_launch_v1 launch{sizeof(we_match_launch_v1), {request->p1, request->p2},
@@ -1575,7 +1873,7 @@ int run(const std::vector<fs::path>& args) {
                         direct_delay.value_or(0),0};
                     const auto relative="data/levels/"+request->level+".json";
                     begin_direct(&options,{request->p1,request->p2}, request->level,
-                        read_project_file(root,fs::u8path(relative),relative,1024*1024),cook(root,game));
+                        read_project_json(root,fs::u8path(relative),relative,1024*1024),cook(root,game));
                     break;
                 }
                 case RunnerRequest::Kind::restart:
@@ -1656,7 +1954,7 @@ int run(const std::vector<fs::path>& args) {
         if (!game.desktop_controls.empty()) {
             desktop_controls.emplace();
             const auto path=fs::u8path(game.desktop_controls);
-            const auto text=read_project_file(root,path,"desktop_controls",16*1024);
+            const auto text=read_project_json(root,path,"desktop_controls",16*1024);
             JsonValue data;
             std::string field,reason;
             const auto reject=[](std::string field,std::string reason) { fail("desktop_controls."+field,reason); };
@@ -1755,17 +2053,31 @@ int run(const std::vector<fs::path>& args) {
         const auto icon = game.window_icon.empty() ? fs::path{} :
             project_file(root, fs::u8path(game.window_icon), "game.json.window.icon");
         std::optional<waterengine::runner::touch_preview::Layout> phone;
-        if(mobile_touch_preview){
+        const auto touch_file=game.touch.empty()?"data/touch_layout.json":game.touch;
+        std::error_code touch_ec;
+        const bool available_touch=author_ui && game.width>=game.height &&
+            fs::is_regular_file(root / fs::u8path(touch_file),touch_ec);
+        if(mobile_touch_preview || available_touch){
             if(game.width<game.height)fail("--mobile-touch-preview","requires a landscape project window");
-            const auto file=game.touch.empty()?"data/touch_layout.json":game.touch;
-            phone=waterengine::runner::touch_preview::parse(read_project_file(root,fs::u8path(file),file,64*1024));
+            phone=waterengine::runner::touch_preview::parse(
+                read_project_json(root,fs::u8path(touch_file),touch_file,64*1024));
+        }
+        std::optional<desktop::AuthorUiDesktop> author_opts;
+        if (author_ui) {
+            if (!author_output.empty()) {
+                author_output=fs::canonical(author_output,ec);
+                if (ec || !fs::is_directory(author_output,ec) || ec)
+                    fail("--ui-output","expected an existing output folder");
+            }
+            author_opts.emplace(desktop::AuthorUiDesktop{author_output,author_build,mobile_touch_preview});
         }
         const auto window = desktop::run_project_window(game.title, game.width, game.height,
             host, window_tick, enable_native ? &presented : nullptr, presentation ? &*presentation : nullptr,
             visuals, smoke, use_flow, (visual_replay || visual_flow_replay) ? &replay_done : nullptr,
             capture ? &*capture : nullptr, &screen, timing_path.empty() ? nullptr : &timing_path,
-            desktop_controls ? &*desktop_controls : nullptr, icon,game.frame_rate_overlay,paced_fps_replay,
-            phone ? &*phone:nullptr,phone ? &flow_state:nullptr);
+            desktop_controls ? &*desktop_controls : nullptr, icon,game.frame_rate_overlay && !author_ui,paced_fps_replay,
+            phone ? &*phone:nullptr,phone ? &flow_state:nullptr,game.render_profile,
+            author_opts ? &*author_opts : nullptr);
         if (!window.error.empty()) fail("desktop", window.error);
         std::cout << "WATERENGINE_GRAPHICS_OK id=" << game.id << " frames=" << window.frames << '\n';
         return 0;
@@ -1869,7 +2181,7 @@ Java_org_waterengine_project_MainActivity_nativeVerify(JNIEnv* env, jclass, jstr
     try {
         const auto root = private_path(env, game);
         const auto saves = private_path(env, save);
-        const auto manifest = parse_game(read_project_file(root, "game.json", "game.json", 64 * 1024));
+        const auto manifest = parse_game(read_project_json(root, "game.json", "game.json", 64 * 1024));
         std::vector<fs::path> args{"--game", root, "--headless", "--verify-install", "--save-dir", saves};
         if (!manifest.module.empty()) args.emplace_back("--native");
         for (unsigned i = 0; i < 75 && !android_foreground.load(); ++i)
@@ -1897,7 +2209,7 @@ Java_org_waterengine_project_PlayerActivity_nativePlay(JNIEnv* env, jobject acti
     try {
         const auto root = private_path(env, game);
         const auto saves = private_path(env, save);
-        const auto manifest = parse_game(read_project_file(root,"game.json","game.json",64*1024));
+        const auto manifest = parse_game(read_project_json(root,"game.json","game.json",64*1024));
         std::vector<fs::path> args{"--game",root,"--save-dir",saves};
         if (!manifest.module.empty()) args.emplace_back("--native");
         waterengine::runner::android::ActivityBinding binding(env,activity,ui_session);

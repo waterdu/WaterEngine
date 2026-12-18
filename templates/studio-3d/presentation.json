@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "levels": {
+    "studio": {
+      "model": "assets/calibration.glb",
+      "ambient_animation": "Sweep",
+      "preview_camera": {
+        "eye_cm": [
+          68,
+          275,
+          840
+        ],
+        "target_cm": [
+          0,
+          128,
+          -62
+        ],
+        "fov_degrees": 40
+      },
+      "environment": {
+        "background_rgb": 2502709,
+        "key_yaw_degrees": -38,
+        "key_elevation_degrees": 54,
+        "key_rgb": 16773598,
+        "fill_rgb": 15332095,
+        "exposure_tenths_ev": 8,
+        "tonemap": "aces",
+        "pbr": {
+          "key_lux": 45000,
+          "ambient_lux": 7000,
+          "shadow_map_size": 1024,
+          "point_lights": []
+        },
+        "radiance": {
+          "irradiance": "assets/studio-irradiance.json",
+          "reflections": "assets/studio-reflections.ktx",
+          "reflection_intensity_lux": 18500
+        },
+        "mobile": {
+          "max_point_lights": 0,
+          "max_shadow_map_size": 256,
+          "reflection_max_face": 32
+        }
+      }
+    }
+  },
+  "characters": {
+    "1": {
+      "model": "assets/display-ceramic.glb",
+      "animations": {
+        "idle": "Standstill",
+        "walk": "Standstill",
+        "attack": "Standstill",
+        "hit": "Standstill",
+        "ko": "Standstill"
+      }
+    },
+    "2": {
+      "model": "assets/display-copper.glb",
+      "animations": {
+        "idle": "Standstill",
+        "walk": "Standstill",
+        "attack": "Standstill",
+        "hit": "Standstill",
+        "ko": "Standstill"
+      }
+    }
+  }
+}

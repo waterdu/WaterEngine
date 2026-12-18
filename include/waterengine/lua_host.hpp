@@ -100,6 +100,44 @@ struct CameraCueCommand {
     bool operator==(const CameraCueCommand&) const = default;
 };
 
+// Layered camera overlay (shake + FOV pulse). Independent from the director
+// camera cue so hit feedback never cancels a cinematic absolute shot.
+struct CameraOverlayCommand {
+    float shake_intensity = 0.0f;
+    float fov_delta_deg = 0.0f;
+    uint32_t shake_ms = 0;
+    uint32_t fov_ms = 0;
+    bool smoothstep = false;
+    bool active = false;
+    bool operator==(const CameraOverlayCommand&) const = default;
+};
+
+// Generic full-screen post/flash state. Neutral values (weight 0) must be a no-op.
+struct ScreenFxState {
+    float exposure = 0.0f;      // EV delta
+    float contrast = 1.0f;      // multiplier, 1 neutral
+    float saturation = 1.0f;    // multiplier, 1 neutral
+    float filter_r = 1.0f, filter_g = 1.0f, filter_b = 1.0f;
+    float vignette = 0.0f;      // 0..1
+    float chromatic = 0.0f;     // 0..1 (carried for overlay-composited pipelines)
+    float lens_distortion = 0.0f; // -1..1
+    float grain = 0.0f;         // 0..1
+    uint32_t flash_rgb = 0xffffff;
+    float flash_alpha = 0.0f;   // 0..1
+    float weight = 0.0f;        // 0..1 envelope
+    bool active = false;
+    bool operator==(const ScreenFxState&) const = default;
+};
+
+struct AudioFilterCommand {
+    float lowpass_hz = 24000.0f;
+    float gain = 1.0f;
+    uint32_t attack_ms = 0;
+    uint32_t release_ms = 0;
+    bool active = false;
+    bool operator==(const AudioFilterCommand&) const = default;
+};
+
 struct VfxSpawnCommand {
     std::string vfx_id;
     float x = 0.0f;
@@ -201,6 +239,14 @@ struct DesktopWindowState {
     bool fullscreen{};
     std::string error;
 };
+// Registered, visual-only instances in a level preview. Lua owns all game state.
+struct SceneModelCue {
+    uint32_t id{}, model{}, tick{};
+    float x{}, y{}, z{}, yaw_deg{}, scale{1.f};
+    std::string clip;
+    bool loop=true, pbr=false;
+    bool operator==(const SceneModelCue&) const = default;
+};
 struct UiFrame {
     enum class ScaleMode { fit, balanced };
     std::vector<UiCommand> commands;
@@ -209,6 +255,7 @@ struct UiFrame {
     std::optional<PreviewPointerRegion> preview_pointer;
     std::optional<PreviewRotation> preview_rotation;
     std::vector<MaterialFabric> material_fabric;
+    std::vector<SceneModelCue> scene_models;
     std::string preview_arena, layout_id, locale;
     std::vector<UiRegion> regions;
     uint32_t preview_epoch = 0;
@@ -252,6 +299,8 @@ struct RunnerAction {
     uint32_t serial{}, action_tick{};
     bool contact = false;
     std::optional<uint32_t> skill_slot;
+    bool dodge = false;
+    bool perfect_dodge = false;
 };
 
 struct RunnerActorMotion {
@@ -318,6 +367,8 @@ public:
     void clear_emitted_hints() { emitted_hints_.clear(); }
     const HudViewState& hud_state() const { return hud_state_; }
     const UiFrame& ui_frame() const { return ui_frame_; }
+    unsigned author_ui_touch_mode() const; // 0 none; 1 versus; 2 practice; 3 online fixture.
+    std::string author_ui_label() const; // Internal metadata; no runtime Lua API registration.
     const RunnerMenuView& runner_menu() const { return runner_menu_; }
     const AudioMixState& audio_mix() const { return audio_mix_; }
     double camera_look_scale() const { return camera_look_scale_; }
@@ -325,6 +376,12 @@ public:
     void clear_audio_cues() { audio_cues_.clear(); }
     const CameraCueCommand& camera_cue() const { return camera_cue_; }
     void clear_camera_cue() { camera_cue_ = {}; }
+    const CameraOverlayCommand& camera_overlay() const { return camera_overlay_; }
+    void clear_camera_overlay() { camera_overlay_ = {}; }
+    const ScreenFxState& screen_fx() const { return screen_fx_; }
+    void clear_screen_fx() { screen_fx_ = {}; }
+    const AudioFilterCommand& audio_filter() const { return audio_filter_; }
+    void clear_audio_filter() { audio_filter_ = {}; }
     const std::vector<VfxSpawnCommand>& vfx_spawns() const { return vfx_spawns_; }
     void clear_vfx_spawns() { vfx_spawns_.clear(); }
     const std::vector<AnimCueCommand>& anim_cues() const { return anim_cues_; }
@@ -371,6 +428,9 @@ private:
     static int l_set_audio_mix(lua_State* L);
     static int l_set_camera_look_scale(lua_State* L);
     static int l_set_camera_cue(lua_State* L);
+    static int l_set_camera_overlay(lua_State* L);
+    static int l_set_screen_fx(lua_State* L);
+    static int l_set_audio_filter(lua_State* L);
     static int l_spawn_vfx(lua_State* L);
     static int l_load_level(lua_State* L);
     static int l_play_anim(lua_State* L);
@@ -382,6 +442,7 @@ private:
     static int l_ui_layout_version(lua_State* L);
     static int l_preview_pointer_version(lua_State* L);
     static int l_preview_stream_version(lua_State* L);
+    static int l_scene_models_version(lua_State* L);
     static int l_material_fabric_version(lua_State* L);
     static int l_set_menu_state(lua_State* L);
     static int l_restart_match(lua_State* L);
@@ -403,6 +464,9 @@ private:
     double camera_look_scale_=1.;
     std::vector<AudioCueCommand> audio_cues_;
     CameraCueCommand camera_cue_;
+    CameraOverlayCommand camera_overlay_;
+    ScreenFxState screen_fx_;
+    AudioFilterCommand audio_filter_;
     std::vector<VfxSpawnCommand> vfx_spawns_;
     std::vector<AnimCueCommand> anim_cues_;
     std::optional<RunnerRequest> runner_request_;

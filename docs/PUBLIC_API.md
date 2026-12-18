@@ -96,6 +96,9 @@ Windows 隔离候选已有窗口化模式 **1600×900 提交并回到 1280×720*
 
 `read_json` 读取项目根内安全相对 `.json` 原文（≤1 MiB）；`read_json_table` 解析严格 JSON 对象/数组，数组索引从 1 开始。作者数据用整数、布尔、字符串、表；不要把小数或 `null` 当成必填的稳定 DTO 值。越界、缺失与无效数据会给 `unsafe_or_*`、`json_read_failed` 或 `invalid_json` 等诊断；可在初始化读一次，不要在绘制时反复 IO。
 
+`engine.read_json_table` 支持单键对象 `{"$ref":"child.json"}`，相对当前文件，支持项目内父目录，不支持片段或跨项目；循环、越界、缺文件、非法引用返回 `invalid_json_ref`（Runner 配置报具体文件和 JSON 路径）。原文接口 `engine.read_json` 不展开。Windows / Android 共用加载器源码，本次验证为 Windows。新旧版能力可在测试项目中用一个最小引用文件探测；规则、限制、作者工具与可运行正反例见 [JSON authoring](../tools/inspector/JSON_AUTHORING.md#runtime-semantics) 和 [runner.json_refs](../tests/game_runner.cmake)。
+
+
 `save_kv(slot,payload)` 是本地存档槽（字符串≤64 KiB，无换行）；用 `load_kv` 读回。宿主必须配置保存位置，测试用独立 `--save-dir`。`save_kv_corrupt_or_missing` 目前不区分首启与损坏；使用中立的默认值提示，不自动删用户存档。这是带校验的本地保存而非云存储、秘钥仓库或公开存档格式。
 
 ### 对局请求与提示
@@ -113,15 +116,17 @@ Windows 隔离候选已有窗口化模式 **1600×900 提交并回到 1280×720*
 
 ## JSON 配置
 
-**桌面动作特效：** [action_effects](RUNNER_PRESENTATION_EFFECTS.md#action-attached-effects-desktop-native-match) 将已登记的通用特效挂到权威动作槽及动作帧。可选 [action_effects_authority](RUNNER_PRESENTATION_EFFECTS.md#optional-authority-aligned-melee-edge) 从只读匹配插件同步真正的范围和有效窗，缺能力时只保留余光；不把渲染或输入反推成命中，不改战斗规则。Android 未接此绘制桥。
+新建 3D 项目可使用 [3D Studio 模板与渲染档](STUDIO_3D_PROFILE.md)。`game.json.render_profile` 为可选的版本化 JSON 项目配置，未声明或写 `"legacy"` 都保留原宿主行为；新版 Windows Runner 用 `studio-render-profile-v1` 标识，并另以 `scene-tonemap-v1`、`scene-view-effects-v1`、`scene-irradiance-sh-v1` 标识 `environment.tonemap` / `environment.effects` / `environment.radiance.irradiance` 等高档位成像字段（默认档位 `studio-hero-v1`，详见 [STUDIO_3D_PROFILE.md](STUDIO_3D_PROFILE.md)）。Android 只消费现有场景的保守资源上限，未声明桌面试件、后期或真机等价。该项没有新增 Lua 绑定。
+
+**桌面动作特效：** [action_effects](RUNNER_PRESENTATION_EFFECTS.md#action-attached-effects-desktop-native-match) 将已登记的通用特效挂到权威动作槽及动作帧；`action-slash-bundle-v1` 支持共享三弧形状及可选作者透明度，旧缺省不变。可选 [action_effects_authority](RUNNER_PRESENTATION_EFFECTS.md#optional-authority-aligned-melee-edge) 从只读匹配插件同步真正的范围和有效窗，缺能力时只保留余光；不把渲染或输入反推成命中，不改战斗规则。Android 未接此绘制桥。
 - Character projectile_effects optionally binds live per-skill native projectiles to bounded authored sprite atlases; older providers retain their previous display. See [projectile sprites](RUNNER_PRESENTATION_EFFECTS.md#live-projectile-sprites-desktop-native-match-optional).
 
 | 文件 / 字段 | 合同与例子 |
 | --- | --- |
 | `game.json` schema 1 | 必需 `id/title/entry_script/window`；窗口宽高整数 1–8192。可选 `default_level`、`flow_script`、`presentation`、`desktop_controls`、`touch_layout`。路径均为项目内相对路径。`match_module/match_recipe/match_catalog` 指接入提供者，不在作者包嵌入任意本机插件。 [最小项目](../templates/lua-game/game.json) |
 | 由 `presentation` 指向的 JSON，schema 1 | 投影/外观/声音的数据注册：`levels`、`characters`、`ui_images`、`effects` 及按需引用。建议看现成 [环境模板](../templates/atmosphere-preview/presentation.json)，不要从另一项目直接复制材质名字或资产。 |
-| `levels[id].environment` | 三色 `sky_gradient` 与可选线性 `distance_fog`，颜色十进制 sRGB 24bit、距离厘米，0 ≤ start < end ≤ 100000；不承诺动态天气、天球贴图、阴影与反射。[环境参数](AUTHORING_ENVIRONMENT.md) |
-| `levels[id].environment.pbr` | Windows opt-in GLB metallic-roughness scene materials, key/ambient lights and up to four local lights; Toon remains the default. [PBR authoring](AUTHORING_ENVIRONMENT.md#opt-in-desktop-pbr-scenes). |
+| `levels[id].environment` | 三色 `sky_gradient` 与可选线性 `distance_fog`，颜色十进制 sRGB 24bit、距离厘米，0 ≤ start < end ≤ 100000；不承诺动态天气、天球贴图、阴影与反射。另可选 `exposure_tenths_ev`（−120…120）、`tonemap`（`aces`/`agx`/`filmic`/`pbr_neutral`）、`effects`（AO/SSR/TAA/DoF/Vignette/Dithering/阴影类型与半影；Windows 可选场景级 FXAA）与 `radiance.irradiance`（3 波段辐照度 SH JSON），详见 [环境参数](AUTHORING_ENVIRONMENT.md) 与 [3D Studio 档位](STUDIO_3D_PROFILE.md)。 |
+| `levels[id].environment.pbr` | Windows opt-in GLB metallic-roughness scene materials, key/ambient lights and up to four local lights; Toon remains the default. `shadow_map_size` 允许 0/256/512/1024/2048；提供 `radiance.irradiance` 时 `ambient_lux` 表示平均漫反射照度标尺。 [PBR authoring](AUTHORING_ENVIRONMENT.md#opt-in-desktop-pbr-scenes). |
 | `material_overrides` | 对明确唯一的原 GLB 槽名调色；`tint_rgb/emissive_rgb` 用 24bit RGB，`emissive_strength_percent` 0–500。保留原纹理/alpha，发光不是照亮周边；不支持把任意 shader 塞进项目运行。[槽及座位约束](RUNNER_DESKTOP_CONTROLS.md) |
 | `effects[id]` 与 `combat_feedback` | 例如 `{"shape":"ring","rgb":7399118,"size_cm":190,"life_ticks":18,"rise_cm":30}`；配方尺寸/抬升用厘米，寿命用 60 Hz 表现步。确认反馈的事件来源和队列另见 [效果说明](RUNNER_PRESENTATION_EFFECTS.md)。 |
 | `camera.seat_follow`／`desktop_controls` | Windows 已实现的选用场景镜头输入/显示协议见 [桌面控制](RUNNER_DESKTOP_CONTROLS.md)。相机距离 cm、角度 deg，根锚某些字段为 mm（以字段名为准）。镜头可选字段存在不代表任一既有游戏默认启用；保持旧模式/回放，不用段落渲染偏移改变权威输入。 |
@@ -131,6 +136,7 @@ Windows 隔离候选已有窗口化模式 **1600×900 提交并回到 1280×720*
 
 | 用法 | 支持状态及注意 |
 | --- | --- |
+| `--ui-preview` | 独立作者模式，浏览正式界面的登记样例；不启用私有运行时、联机或存档。详见 [界面预览](AUTHOR_UI_PREVIEW.md)。 |
 | `--game <目录>` | 运行已有项目，目录内有 `game.json`；`--help` 查你手中构建支持的语法。 |
 | `--headless --ticks N` | 1–10,000 固定步，检查入口与脚本，无图形/声音输出证明。`--desktop-smoke` 是另一路桌面三帧检查，二者不要同用。 |
 | `--native` | 只选可信兼容模块；项目需声明 `match_module/default_level`。不通过 Lua/JSON 运行任意 DLL 位置。 |
@@ -138,7 +144,7 @@ Windows 隔离候选已有窗口化模式 **1600×900 提交并回到 1280×720*
 | `--capture-replay <已存在的空目录>` | 桌面回放输出；`--capture-from-step` 是零基回放步，不是比赛 tick；`--capture-count` 限写图数。`--capture-ui-input` 仅桌面流程回放，`--capture-physical-input` 另需 native；两者均为 QA 夹具，不是游戏公开输入注入接口。 |
 | `--frame-timing <新.csv>` | 桌面回放无截图采集时使用，CSV 记录提交前 CPU、显式同步返回与提交间隔，不是 GPU 硬件计时/手机性能。 |
 
-打包用 [SDK 模板说明](../templates/lua-game/README.md) 与 `scripts/package_game.ps1`。SDK 下的作者模板已把说明放到 SDK 根；从**源码 checkout** 制包时先准备只含 Lua、JSON 和授权资产的项目目录，不把模板里的开发 README 当项目资产。预构建 SDK 无 LuaLS 时才用 `-SkipLuaCheck`，不省略运行验收。离线 Blender 工具是制作流程，不是玩家或 Lua 运行依赖。插件 C ABI 在 `include/waterengine/runner/match_module.h`，给集成人员单独查，不是作者 Lua API。
+打包用 [SDK 模板说明](../templates/lua-game/README.md) 与 `scripts/package_game.ps1`。SDK 下的作者模板已把说明放到 SDK 根；从**源码 checkout** 制包时先准备只含 Lua、JSON 和授权资产的项目目录，不把模板里的开发 README 当项目资产。预构建 SDK 无 LuaLS 时才用 `-SkipLuaCheck`，不省略运行验收。离线 Blender 工具是制作流程，不是玩家或 Lua 运行依赖。引擎自带的离线电影渲染器 `waterengine_pathtrace.exe`（CPU 路径追踪，独立可执行文件，不参与实时渲染、手机端或打包）用于物理参考与静态成片，用法见 [离线路径追踪器](OFFLINE_PATHTRACER.md)。插件 C ABI 在 `include/waterengine/runner/match_module.h`，给集成人员单独查，不是作者 Lua API。
 
 ## 边界与维护
 
@@ -152,7 +158,7 @@ Windows 隔离候选已有窗口化模式 **1600×900 提交并回到 1280×720*
 .\CheckLua.cmd -VerifyNegatives
 ~~~
 
-自动门验证签名表与源 manifest 完全一致并拒绝人为漂移；功能语义、JSON/CLI 覆盖和设备验收仍由实现测试及评审把关。详见 [仓库开发规则](../CONTRIBUTING.md)。
+自动门验证签名表与源 manifest 完全一致并拒绝人为漂移；功能语义、JSON/CLI 覆盖和设备验收仍由实现测试及评审把关。详见 [仓库开发规则](../AGENTS.md)。
 
 
 ### Local direct matches (optional Windows provider)
@@ -212,7 +218,12 @@ were added for these scene-load JSON options.
 
 - Run `waterengine_runner.exe --game <project> --native --mobile-touch-preview` on Windows to use the same authored project, native match and render path with a simulated landscape touchscreen. Off by default, not a headless option, not the Android runtime or an Android package. Authored UI takes priority over the controls; a menu/modal, focus loss or layout change clears transient input. This does not change game rules or require touching the normal desktop profile.
 - The preview reads `game.json.touch_layout` or `data/touch_layout.json`, a project-contained strict JSON file up to 64 KiB. A schema-1 example is in `templates/lua-game/data/touch_layout.json`. The required `modes` maps menu/versus/practice/online/paused/result to IDs in `layouts`, and each layout lists IDs in `groups`, with at most 24 controls and no repeated action in one mode. Pad centers are integer thousandths of the safe area (0–1000); radius is in thousandths of the short safe side (25–200). Optional dead zone 0–600 (default 160), gutter 0–100 (default 18); if present, orientation is `landscape`. Missing/bad file, IDs, or bounds reject preview rather than defaulting to a different game. Android reuses the same supported layout/actions and applies platform safe insets.
+- Schema 1 optionally supports the [floating stick, short-edge anchors and touch image IDs](AUTHORING_TOUCH.md) on Windows touch preview and the Android project source. Without opt-in, existing fixed analog stick and relative centers are unchanged.
 - `move` gives an analog stick. A/B/C/Dash/Jump latch native action bits 1/2/4/8/16; projects define what these bits mean. Real touch can move and attack simultaneously. The Windows mouse's left click/drag is one finger. In live battle, hold Ctrl while dragging/releasing the stick, then click a pad to simulate a second finger; release Ctrl to neutralize the stick. A free drag in battle looks around. The wheel drives the battle camera through the same separation-to-zoom curve as a pair of free contacts; authored UI scrolling wins when it has focus. Android's two-finger camera zoom uses only unclaimed contacts, but its separate Android camera is not a pixel-identical Windows camera.
 - A `--desktop-flow-replay ... --capture-ui-input ... --capture-replay <empty-dir>` fixture can use `touch_down`, `touch_move` and `touch_up` rows with an optional final contact ID 1–8 (default 1). Outside this preview existing desktop input follows its existing path. The mobile preview replay consumes these contact samples instead of fixture battle axes; this permits testing actual movement, skill, modal and camera routing from the same entry point. CTest `input.touch_preview` tests dead zone, capture, simultaneous controls, true pinch/wheel equality, cancel, invalid radius and unsupported schema.
 - `input.touch_preview` is true on this Windows preview and the Android touch host, absent for a normal desktop session. `state.p1_motion` and `state.p2_motion` are optional native simulation snapshots. The `x,z` fields are signed world coordinates in 6,000 fixed units per metre; `y`, `grounded` and `locomotion` are present only when the corresponding optional motion provider has actually supplied the field for that tick and round. The locomotion integer uses the public `WE_MOTION_*` enum (0–9 for unknown/idle/walk/run/jump start/air/land/back walk/back run/flight). No keyboard input is used as proof of motion; when no native match exists the table is absent. Lua can make movement-based tutorial gates optional for providers without height/locomotion.
 
+
+## 同一场景中的多个 3D 模型
+
+Windows Runner 支持 [用 Lua 同时布置多座模型](AUTHORING_SCENE_MODELS.md)。游戏规则仍由 Lua 自己维护。headless 只验脚本，Android 不承诺这个桌面渲染能力。

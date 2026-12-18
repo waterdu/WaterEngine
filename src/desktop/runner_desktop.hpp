@@ -1,6 +1,7 @@
 #pragma once
 
 #include "waterengine/runner/match_module.h"
+#include "waterengine/runner/render_profile.hpp"
 #include "waterengine/lua_host.hpp"
 #include "../script/runner_presentation.hpp"
 #include "touch_preview.hpp"
@@ -13,6 +14,12 @@
 namespace waterengine::script { class LuaHost; struct RunnerInput; }
 
 namespace desktop {
+
+struct AuthorUiDesktop {
+    std::filesystem::path output;
+    std::string review_build;
+    bool start_touch=false;
+};
 
 struct RunnerReplayPointer {
     enum class Kind { move, down, up, wheel, touch_down, touch_move, touch_up,
@@ -73,6 +80,8 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
                                       const std::filesystem::path& window_icon = {},
                                       bool frame_rate_overlay = false, bool paced_fps_replay = false,
                                       const waterengine::runner::touch_preview::Layout* phone_layout = nullptr,
-                                      const waterengine::script::RunnerState* phone_flow = nullptr);
+                                      const waterengine::script::RunnerState* phone_flow = nullptr,
+                                      waterengine::runner::RenderProfile render_profile = waterengine::runner::RenderProfile::legacy,
+                                      const AuthorUiDesktop* author_ui = nullptr);
 
 } // namespace desktop

@@ -8,6 +8,7 @@
 #include "filament_environment.hpp"
 #include "filament_scene_lights.hpp"
 #include "filament_camera_occlusion.hpp"
+#include "filament_spring_bone.hpp"
 #include <gltfio/materials/uberarchive.h>
 #include <utils/NameComponentManager.h>
 #include "runner_audio.hpp"
@@ -194,6 +195,7 @@ class ProjectVisuals {
         uint32_t attack_until = 0, hit_until = 0;
         int cue = -1;
         bool handover_restorable = false;
+        desktop::FilamentSpringBoneAdapter spring;
     };
     using Character = waterengine::runner::CharacterVisual;
     using Attachment = waterengine::runner::AttachmentDefinition;
@@ -263,8 +265,9 @@ class ProjectVisuals {
         std::unique_ptr<gltfio::ResourceLoader> resources; // destroyed before texture provider
     };
 public:
-    ProjectVisuals(Engine& engine, Scene& scene, View& view, const Presentation& manifest)
-        : engine_(engine),scene_(scene),view_(view),manifest_(manifest),environment_fx_(engine,scene,view),scene_lights_(engine,scene) {}
+    ProjectVisuals(Engine& engine, Scene& scene, View& view, const Presentation& manifest, bool legacy,
+                   waterengine::runner::RenderProfile profile = waterengine::runner::RenderProfile::legacy)
+        : engine_(engine),scene_(scene),view_(view),legacy_view_(legacy),profile_(profile),manifest_(manifest),environment_fx_(engine,scene,view),scene_lights_(engine,scene) {}
     ProjectVisuals(const ProjectVisuals&) = delete;
     ProjectVisuals& operator=(const ProjectVisuals&) = delete;
     ~ProjectVisuals() {
@@ -272,6 +275,7 @@ public:
         set_environment(nullptr);
         effects_.shutdown();
         for (auto* texture:projectile_textures_) if (texture) engine_.destroy(texture);
+        for (auto* texture:effect_textures_) if (texture) engine_.destroy(texture);
         if (loader_) gltfio::AssetLoader::destroy(&loader_);
         if (pbr_loader_) gltfio::AssetLoader::destroy(&pbr_loader_);
         if (pbr_provider_) pbr_provider_->destroyMaterials();
@@ -300,12 +304,24 @@ public:
                 [](const auto& item) { return item.second.effect_rgb != 0; })) {
             FilamentVfxPoolConfig cfg{};
             cfg.billboard_capacity = 24 + (manifest_.projectile_atlases.empty()?0:WE_PROJECTILE_MAX);
+            if(std::any_of(manifest_.levels.begin(),manifest_.levels.end(),
+                [](const auto& v){return v.second.environment && bool(v.second.environment->weather);}))cfg.billboard_capacity+=12;
+            if(std::any_of(manifest_.effects.begin(),manifest_.effects.end(),
+                [](const auto& v){return v.second.shape==Effect::Shape::impact_burst;}))cfg.billboard_capacity+=16;
+            if(std::any_of(manifest_.effects.begin(),manifest_.effects.end(),
+                [](const auto& v){return v.second.shape==Effect::Shape::spark_spray;}))
+                cfg.billboard_capacity+=spark_sprays_per_frame*(spark_streaks+1);
             cfg.trail_capacity = 8; cfg.beam_capacity = 4;
             cfg.quad_capacity = 4; cfg.ring_capacity = 12; cfg.crescent_capacity = 10;
             cfg.octahedron_capacity = 16; cfg.disc_capacity = 6;
             if (std::any_of(manifest_.characters.begin(),manifest_.characters.end(),
                            [](const auto& entry){return entry.second.action_effects_authority;}))
                 cfg.prism_capacity=2;
+            if (std::any_of(manifest_.effects.begin(),manifest_.effects.end(),
+                           [](const auto& entry){return entry.second.shape==Effect::Shape::slash_triple;}))
+                cfg.slash_triple_capacity=8;
+            if (std::any_of(manifest_.effects.begin(),manifest_.effects.end(),
+                [](const auto& v){return v.second.shape==Effect::Shape::sprite;}))cfg.billboard_capacity+=24;
             if (!effects_.init(engine_, scene_, base + "vfx_unlit.filamat", white_, cfg))
                 fail("could not initialize project effects");
             for (const auto& [path,id]:manifest_.projectile_atlases) {
@@ -314,7 +330,29 @@ public:
                 projectile_textures_.at(id-1)=texture;
                 if (!effects_.set_texture_slot(id,texture)) fail("could not reserve projectile atlas texture");
             }
+            // W4: sprite-effect textures share the 15-slot atlas table, allocated
+            // from the top down so existing low-numbered projectile atlases stay put.
+            uint32_t next_slot = waterengine::runner::projectile_atlas_max_slots;
+            for (const auto& [id,effect]:manifest_.effects) {
+                if (effect.shape != Effect::Shape::sprite || effect.texture.empty()) continue;
+                while (next_slot > 0) {
+                    bool used = false;
+                    for (const auto& [_,pid]:manifest_.projectile_atlases) if (pid == next_slot) used = true;
+                    for (const auto& [_,slot]:effect_texture_slots_) if (slot == next_slot) used = true;
+                    if (!used) break;
+                    --next_slot;
+                }
+                if (next_slot == 0) fail("no free texture slot for sprite effect "+id);
+                auto* texture=make_sprite_texture(effect.texture, effect.frames);
+                if (!texture) fail("could not decode sprite effect texture: "+path_utf8(effect.texture));
+                if (!effects_.set_texture_slot(uint16_t(next_slot),texture))
+                    fail("could not reserve sprite effect texture slot");
+                effect_textures_.push_back(texture);
+                effect_texture_slots_[&effect]=uint16_t(next_slot);
+                --next_slot;
+            }
         }
+        // Effects authored after initialize (e.g. preview-only) keep deterministic order.
     }
 
     void tick(const VisualSelection& selection, const we_match_frame_v1& frame,
@@ -369,6 +407,7 @@ public:
                 throw;
             }
             profiling_model_=false;
+            inspection_view(false);
             preview_mode_ = false;
             camera_seeded_ = false;
             last_ = {};
@@ -562,6 +601,7 @@ public:
                 a.confirmed_fade_alpha=fade_t*1000.0f/float(a.fade_ms);
                 a.animator->applyCrossFade(size_t(a.previous_clip),a.confirmed_fade_time,a.confirmed_fade_alpha);
             }
+            spring_update(a,1.f/60.f);
             a.animator->updateBoneMatrices();
             pose_attachment(i);
             if (verify_visuals_ && motion) std::cout << "RUNNER_MOTION_SOURCE round=" << frame.round
@@ -581,6 +621,9 @@ public:
             for (size_t i=0;i<snapshot.event_count;++i) {
                 const auto& event=snapshot.events[i];
                 if (!confirmed_events_.take(event,snapshot.confirmed_tick)) continue;
+                // Dodge / perfect-dodge events are consumed by the Lua flow state
+                // (action flags), not by the hit-feedback profile tables.
+                if (event.kind > WE_PRESENT_EVENT_GRAZE) continue;
                 using namespace waterengine::runner;
                 const auto* selected=&manifest_.combat_feedback[event.kind];
                 if (event.source && event.source<=actors_.size() && event.action_slot) {
@@ -686,7 +729,10 @@ public:
                 }
             }
         }
+        // Only interactive character inspection, never arena or roster previews.
+        inspection_view(legacy_view_ && id && ui.preview_pointer.has_value());
         if (streamed) update_preview(id);
+        sync_scene_models(ui.scene_models);
         if (!preview_id_) return true;
         auto& a = actors_[0];
         const auto& opt=manifest_.characters.at(preview_id_).preview;
@@ -729,9 +775,62 @@ public:
                       << std::quoted(a.animator->getAnimationName(size_t(clip))) << " loop=" << play.loop
                       << " age=" << age << " sample=" << pose_time << " duration=" << duration
                       << " attached=" << bool(attachments_[0].asset) << '\n';
+        spring_update(a,1.f/60.f);
         a.animator->updateBoneMatrices();
         pose_attachment(0);
         return true;
+    }
+
+    // Pure Lua-authorable presentation; this never creates simulation actors.
+    void sync_scene_models(const std::vector<waterengine::script::SceneModelCue>& cues) {
+        const auto wanted=[&](const auto& item) {
+            const auto q=std::find_if(cues.begin(),cues.end(),[&](const auto& v){return v.id==item.first;});
+            return q!=cues.end() && q->model==item.second.role && q->pbr==item.second.pbr;
+        };
+        for (auto it=script_scene_models_.begin();it!=script_scene_models_.end();) {
+            if (wanted(*it)) { ++it; continue; }
+            clear_scene_model(it->second.body);
+            it=script_scene_models_.erase(it);
+        }
+        unsigned new_uploads=0;
+        for (const auto& q:cues) {
+            auto it=script_scene_models_.find(q.id);
+            if (it==script_scene_models_.end()) {
+                if (new_uploads>=2) continue; // bound GLB uploads per presentation frame
+                const auto def=manifest_.characters.find(q.model);
+                if (def==manifest_.characters.end()) {
+                    if (!reported_scene_model_) {
+                        std::cerr << "RUNNER_SCENE_MODEL_UNKNOWN model=" << q.model << '\n';
+                        reported_scene_model_=true;
+                    }
+                    continue;
+                }
+                ++new_uploads;
+                it=script_scene_models_.try_emplace(q.id).first;
+                it->second.role=q.model; it->second.pbr=q.pbr;
+                load(it->second.body,def->second,&def->second.animations,0,q.pbr?pbr_loader_:nullptr);
+                if (verify_visuals_) std::cout << "RUNNER_SCENE_MODEL_READY id=" << q.id
+                    << " model=" << q.model << " pbr=" << bool(q.pbr&&pbr_loader_) << '\n';
+            }
+            auto& a=it->second.body;
+            using namespace filament::math;
+            auto& tm=engine_.getTransformManager();
+            const float scale=a.scale*q.scale;
+            tm.setTransform(tm.getInstance(a.asset->getRoot()),
+                mat4f::translation(float3{q.x,q.y+a.offset_y*q.scale,q.z}) *
+                mat4f::rotation(q.yaw_deg*.01745329252f+a.model_yaw,float3{0,1,0}) *
+                mat4f::scaling(float3{scale,scale,scale}));
+            const auto clip=q.clip.empty()?a.clips[0]:index(a,q.clip);
+            const auto current=clip<0?a.clips[0]:clip;
+            if (a.animator && current>=0) {
+                const float duration=a.animator->getAnimationDuration(size_t(current));
+                const float sec=float(q.tick)/60.f;
+                if (duration>0) a.animator->applyAnimation(size_t(current),
+                    q.loop?std::fmod(sec,duration):std::min(sec,duration));
+                spring_update(a,1.f/60.f);
+                a.animator->updateBoneMatrices();
+            }
+        }
     }
 
     void ambient_decoration() {
@@ -743,7 +842,20 @@ public:
                 float(std::fmod(double(tick)/60.,double(ambient_duration_))));
             level_.animator->updateBoneMatrices();
         }
-        scene_lights_.animate(float(tick%216000)/60.f);
+        float ambient=1.f;
+        if(!preview_mode_ && environment_ && environment_->weather && environment_->distance_fog){
+            const auto sample=waterengine::runner::scene_weather_sample(*environment_->weather,tick);
+            const bool flashing=sample.flash>.005f;
+            if(verify_visuals_ && (int(sample.index)!=weather_index_ || flashing!=weather_flashing_))
+                std::cout<<"RUNNER_WEATHER phase="<<(sample.index+1)<<" tick="<<tick
+                         <<" fog_end_cm="<<sample.fog_end_cm<<" ember_count="<<sample.ember_count
+                         <<" flash="<<flashing<<'\n';
+            weather_index_=int(sample.index);weather_flashing_=flashing;
+            weather_embers_=sample.ember_count;
+            ambient=sample.ambient*(1.f+sample.flash);
+            environment_fx_.weather(environment_->distance_fog->start_cm,sample);
+        }
+        scene_lights_.animate(float(tick%216000)/60.f,ambient);
     }
     void preview_camera(Camera& camera, int w, int h) {
         if (!preview_id_) {
@@ -1054,6 +1166,21 @@ public:
             }
         }
         lua.clear_camera_cue();
+        if (active || preview) {
+            const auto overlay = lua.camera_overlay();
+            if (overlay.active) {
+                if (!(camera_overlay_ == overlay) || overlay_age_ms() > 5000) {
+                    camera_overlay_ = overlay;
+                    camera_overlay_start_ = presentation_step_;
+                    if (verify_visuals_) std::cout << "RUNNER_CAMERA_OVERLAY step=" << presentation_step_
+                        << " shake=" << overlay.shake_intensity << " shake_ms=" << overlay.shake_ms
+                        << " fov_delta=" << overlay.fov_delta_deg << " fov_ms=" << overlay.fov_ms << '\n';
+                }
+            }
+            apply_screen_fx(lua.screen_fx());
+        }
+        lua.clear_camera_overlay();
+        lua.clear_screen_fx();
         if (preview) {
             preview_fx_.requested = lua.vfx_spawns().size();
             if (lua.ui_frame().preview_paused) preview_fx_.paused = preview_fx_.requested;
@@ -1099,6 +1226,7 @@ public:
         if (const auto it=a.skill_clips.find(v.skill_slot);it!=a.skill_clips.end()) clip=it->second;
         if (clip<0) return false;
         a.animator->applyAnimation(size_t(clip),sample(a.rules[v.pose],a.animator->getAnimationDuration(size_t(clip)),float(v.sample_tick)/60.f));
+        spring_update(a,1.f/60.f);
         a.animator->updateBoneMatrices();
         pose_attachment(seat);
         return true;
@@ -1109,6 +1237,7 @@ public:
         a.animator->applyAnimation(size_t(a.clip),a.confirmed_anim_time);
         if (a.confirmed_fade_alpha>=0 && a.previous_clip>=0)
             a.animator->applyCrossFade(size_t(a.previous_clip),a.confirmed_fade_time,a.confirmed_fade_alpha);
+        spring_update(a,1.f/60.f);
         a.animator->updateBoneMatrices();
         pose_attachment(i);
     }
@@ -1125,8 +1254,9 @@ public:
         if (!effects_.initialized()) return;
         std::array<waterengine::vfx::VfxDrawItem,32> items{};
         size_t n = 0;
+        unsigned spray_count=0;
         visit_effects(preview_tick_, [&](const ScriptEffect& effect,float age) {
-            items[n++] = effect_draw_item(effect,age);
+            append_effect(items,n,spray_count,effect,age);
         });
         preview_fx_.active=n;
         preview_fx_.draw=effects_.sync({items.data(),n},
@@ -1225,7 +1355,10 @@ public:
                     const float size=.01f*float(effect.size_cm)*(float(cue.scale_percent)*.01f);
                     const float fade=1.f-t*t;
                     d.scale={size,size,size};
-                    d.color.a=(character.action_effects_authority ? .16f : .92f)*fade;
+                    const float opacity=cue.opacity_percent ? *cue.opacity_percent*.01f :
+                        (character.action_effects_authority ? .16f : .92f);
+                    if (opacity<=0.f) continue;
+                    d.color.a=opacity*fade;
                     const float half=a.yaw*.5f;
                     const float spin=cue.sweep_degrees*t*.00872664626f;
                     const auto& q=cue.rotation;
@@ -1271,8 +1404,9 @@ public:
             // The renderer's Ring primitive is already in the ground XZ plane.
             push({frame.x[i]/units,.035f,frame.z[i]/units},{c.x,c.y,c.z,.37f},.81f,vf::MeshShape::Ring);
         }
+        unsigned spray_count=0;
         visit_effects(presentation_step_, [&](const ScriptEffect& effect,float age) {
-            if (n < items.size()) items[n++] = effect_draw_item(effect,age);
+            append_effect(items,n,spray_count,effect,age);
         });
         if (selection.projectiles) {
             for (uint32_t j=0;j<selection.projectiles->count;++j) {
@@ -1318,7 +1452,7 @@ public:
                 if (verify_visuals_) std::cout << "RUNNER_PROJECTILE_VFX tick=" << frame.tick
                     << " round=" << frame.round << " seat=" << q.owner << " role=" << selection.roster[seat]
                     << " slot=" << q.skill_slot << " seq=" << q.sequence << " member=" << q.member
-                    << " born=" << q.born_tick << " expires=" << q.expires_tick 
+                    << " born=" << q.born_tick << " expires=" << q.expires_tick
                     << " center=" << q.x << ',' << q.y << ',' << q.z
                     << " velocity=" << q.vx << ',' << q.vy << ',' << q.vz << " cell=" << cell << '\n';
             }
@@ -1330,6 +1464,22 @@ public:
             push(pos,color(q.seat,.72f),.86f,vf::MeshShape::Crescent,frame.tick*.13f);
             push(pos,color(q.seat,.53f),1.3f,vf::MeshShape::Ring,frame.tick*.08f);
         }
+        if(environment_ && environment_->weather && weather_embers_>0.f && !preview_mode_){
+            const auto c=rgb(environment_->weather->ember_rgb);
+            const float t=float((presentation_step_-ambient_started_)%216000)/60.f;
+            const float cx=(frame.x[0]+frame.x[1])/(2.f*units),
+                        cz=(frame.z[0]+frame.z[1])/(2.f*units);
+            for(unsigned i=0;i<12;++i){
+                const float a=std::clamp(weather_embers_-float(i),0.f,1.f);
+                if(a<.02f)break;
+                const float phase=std::fmod(t*.22f+float(i)*.618034f,1.f);
+                const float drift=std::sin(float(i)*4.17f);
+                const float x=cx+7.0f*std::sin(float(i)*2.39996f+t*.105f)+phase*.55f;
+                const float z=cz+8.0f*std::cos(float(i)*2.39996f+t*.067f);
+                push({x,.28f+4.5f*(1.f-phase),z},{c.x,c.y,c.z,a*.7f*std::sin(phase*3.14159265f)},
+                     .055f+.026f*std::abs(drift),vf::MeshShape::Quad,0,true);
+            }
+        }
         const auto stats=effects_.sync({items.data(),n},
             {float(camera_eye_.x),float(camera_eye_.y),float(camera_eye_.z)});
         if (verify_visuals_ && stats.rendered && !reported_effects_) {
@@ -1339,6 +1489,7 @@ public:
     }
 
     void deactivate() {
+        inspection_view(false);
         if (!level_.asset) return;
         release();
         set_environment(nullptr);
@@ -1349,6 +1500,59 @@ public:
     }
 
 private:
+    // Only an opted-in scene replaces the current sampling policy. Leaving
+    // the scene restores the actual previous view options, including legacy.
+    void scene_antialiasing(bool fxaa) {
+        if (scene_fxaa_ == fxaa) return;
+        inspection_view(false);
+        if (fxaa) {
+            scene_aa_before_ = view_.getAntiAliasing();
+            scene_msaa_before_ = view_.getMultiSampleAntiAliasingOptions();
+            auto msaa = scene_msaa_before_;
+            msaa.enabled = false;
+            msaa.sampleCount = 1;
+            view_.setMultiSampleAntiAliasingOptions(msaa);
+            view_.setAntiAliasing(View::AntiAliasing::FXAA);
+        } else {
+            view_.setMultiSampleAntiAliasingOptions(scene_msaa_before_);
+            view_.setAntiAliasing(scene_aa_before_);
+        }
+        scene_fxaa_ = fxaa;
+        if (verify_visuals_) {
+            const auto& msaa = view_.getMultiSampleAntiAliasingOptions();
+            std::cout << "RUNNER_SCENE_ANTIALIASING mode=" << (fxaa ? "fxaa" : "project")
+                      << " samples=" << (msaa.enabled ? int(msaa.sampleCount) : 1)
+                      << " fxaa=" << (view_.getAntiAliasing()==View::AntiAliasing::FXAA) << '\n';
+        }
+    }
+    void inspection_view(bool active) {
+        if (scene_fxaa_) active = false;
+        if (active == inspection_active_) return;
+        if (active) {
+            saved_msaa_ = view_.getMultiSampleAntiAliasingOptions();
+            saved_bloom_ = view_.getBloomOptions();
+        }
+        auto msaa = saved_msaa_;
+        auto bloom = saved_bloom_;
+        if (active) {
+            msaa.enabled = true;
+            msaa.sampleCount = 4;
+            bloom.enabled = true;
+            bloom.threshold = true;
+            bloom.strength = .13f;
+        }
+        view_.setMultiSampleAntiAliasingOptions(msaa);
+        view_.setBloomOptions(bloom);
+        inspection_active_ = active;
+        if (verify_visuals_) {
+            const auto& samples = view_.getMultiSampleAntiAliasingOptions();
+            const auto glow = view_.getBloomOptions();
+            std::cout << "RUNNER_INSPECTION_VIEW active=" << active
+                      << " samples=" << (samples.enabled ? int(samples.sampleCount) : 1)
+                      << " bloom=" << (glow.enabled ? glow.strength : 0.f) << std::endl;
+        }
+    }
+
     [[noreturn]] static void fail(const std::string& why) { throw std::runtime_error(why); }
     static std::string path_utf8(const std::filesystem::path& p) {
         const auto s = p.u8string();
@@ -1380,6 +1584,36 @@ private:
         for (size_t y=0;y<bound.h;++y)
             std::copy_n(static_cast<const uint8_t*>(surface->pixels)+y*surface->pitch,row,pixels.get()+y*row);
         texture->setImage(engine_,0,Texture::PixelBufferDescriptor(pixels.release(),row*bound.h,
+            Texture::Format::RGBA,Texture::Type::UBYTE,
+            [](void* address,size_t,void*){delete[] static_cast<uint8_t*>(address);}));
+        return texture;
+    }
+    Texture* make_sprite_texture(const std::filesystem::path& path, int frames) {
+        using namespace waterengine::runner;
+        std::error_code ec;
+        const auto bytes=std::filesystem::file_size(path,ec);
+        if (ec || bytes<33 || bytes>projectile_atlas_max_bytes) return nullptr;
+        std::ifstream stream(path,std::ios::binary);
+        std::string raw(size_t(bytes),'\0');
+        if (!stream.read(raw.data(),std::streamsize(bytes)) || stream.peek()!=std::ifstream::traits_type::eof())
+            return nullptr;
+        SDL_IOStream* io=SDL_IOFromConstMem(raw.data(),raw.size());
+        if (!io) return nullptr;
+        const std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> source(SDL_LoadPNG_IO(io,true),&SDL_DestroySurface);
+        if (!source || source->w < 1 || source->h < 1 || source->w > 2048 || source->h > 1024 ||
+            frames < 1 || frames > 8 || source->w % frames != 0) return nullptr;
+        const std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> surface(
+            SDL_ConvertSurface(source.get(),SDL_PIXELFORMAT_RGBA32),&SDL_DestroySurface);
+        if (!surface) return nullptr;
+        const uint32_t w=uint32_t(source->w), h=uint32_t(source->h);
+        auto* texture=Texture::Builder().width(w).height(h).levels(1)
+            .format(Texture::InternalFormat::SRGB8_A8).build(engine_);
+        if (!texture) return nullptr;
+        const size_t row=size_t(w)*4;
+        auto pixels=std::make_unique<uint8_t[]>(row*h);
+        for (size_t y=0;y<h;++y)
+            std::copy_n(static_cast<const uint8_t*>(surface->pixels)+y*surface->pitch,row,pixels.get()+y*row);
+        texture->setImage(engine_,0,Texture::PixelBufferDescriptor(pixels.release(),row*h,
             Texture::Format::RGBA,Texture::Type::UBYTE,
             [](void* address,size_t,void*){delete[] static_cast<uint8_t*>(address);}));
         return texture;
@@ -1416,22 +1650,178 @@ private:
             if (item.kind && now>=item.started && now-item.started<uint64_t(item.kind->life_ticks))
                 visit(item,float(now-item.started)/item.kind->life_ticks);
     }
-    static waterengine::vfx::VfxDrawItem effect_draw_item(const ScriptEffect& effect,float age) {
+    static float sample_effect_curve(const Effect& kind,bool alpha,float t) {
+        const auto& c=alpha ? kind.alpha_curve : kind.scale_curve;
+        t=std::clamp(t,0.f,1.f);
+        if(c.empty()) return alpha ? kind.alpha_start+(kind.alpha_end-kind.alpha_start)*t
+                                   : kind.scale_start+(kind.scale_end-kind.scale_start)*t;
+        const float pos=t*float(c.size()-1);
+        const size_t i=std::min<size_t>(size_t(pos),c.size()-2);
+        const float f=std::clamp(pos-float(i),0.f,1.f);
+        return (float(c[i])+(float(c[i+1])-float(c[i]))*f)*.01f;
+    }
+    waterengine::vfx::VfxDrawItem effect_draw_kind(const Effect& kind,waterengine::vfx::Vec3 base,
+                                                   float yaw,float age) const {
         namespace vf = waterengine::vfx;
         vf::VfxDrawItem item{};
-        const auto c=rgb(effect.kind->rgb);
-        const auto size=effect.kind->size_cm*.01f*(.70f+age*.65f);
-        const bool spark=effect.kind->shape==Effect::Shape::spark;
+        const float t=std::clamp(age,0.f,1.f);
+        const auto c=rgb(kind.rgb), c1=rgb(kind.rgb_end);
+        const float cr=c.x+(c1.x-c.x)*t, cg=c.y+(c1.y-c.y)*t, cb=c.z+(c1.z-c.z)*t;
+        const float seconds=t*float(kind.life_ticks)/60.f;
+        vf::Vec3 pos{base.x+float(kind.velocity_cm[0])*.01f*seconds,
+                     base.y+float(kind.velocity_cm[1])*.01f*seconds+t*float(kind.rise_cm)*.01f,
+                     base.z+float(kind.velocity_cm[2])*.01f*seconds};
+        if (kind.shape==Effect::Shape::sprite) {
+            // W4: textured sprite layer with scale/alpha curves + horizontal
+            // atlas flipbook (frames 1..8). `stretch` turns velocity into a
+            // 3D ribbon oriented along the burst direction.
+            const float size=kind.size_cm*.01f*sample_effect_curve(kind,false,t);
+            item.position=pos;
+            item.color={cr,cg,cb,sample_effect_curve(kind,true,t)};
+            item.scale={size,size,1.f};
+            item.euler_rad.y=yaw;
+            item.emissive={cr*.70f,cg*.70f,cb*.70f};
+            const int frames=std::max(1,kind.frames);
+            const int frame_ticks=kind.frame_ticks>0 ? kind.frame_ticks
+                : std::max(1,kind.life_ticks/frames);
+            const int frame=std::clamp(int(t*float(kind.life_ticks)/float(frame_ticks)),0,frames-1);
+            item.uv_scale_x=1.0f/float(frames);
+            item.uv_offset_x=float(frame)/float(frames);
+            if (const auto it=effect_texture_slots_.find(&kind); it!=effect_texture_slots_.end())
+                item.texture_slot=it->second;
+            const float vx=float(kind.velocity_cm[0]),vy=float(kind.velocity_cm[1]),vz=float(kind.velocity_cm[2]);
+            const float vmag=std::sqrt(vx*vx+vy*vy+vz*vz);
+            if(kind.stretch && (vmag>0.01f || yaw!=0.f)) {
+                const vf::Vec3 dir=vmag>0.01f ? vf::Vec3{vx/vmag,vy/vmag,vz/vmag}
+                                               : vf::Vec3{std::cos(yaw),0.f,std::sin(yaw)};
+                const float len=size*1.35f,width=size*.55f;
+                item.primitive=vf::PrimitiveKind::Trail;
+                item.shape=vf::MeshShape::Quad;
+                item.direction=dir;
+                item.length=len;
+                item.position={pos.x-dir.x*len*.5f,pos.y-dir.y*len*.5f,pos.z-dir.z*len*.5f};
+                item.scale={len,width,1.f};
+                item.blend=kind.additive ? vf::BlendMode::Additive : vf::BlendMode::Alpha;
+                item.falloff=vf::FalloffMode::None;
+            } else {
+                item.primitive=vf::PrimitiveKind::Billboard;
+                item.shape=vf::MeshShape::Quad;
+                item.blend=kind.additive ? vf::BlendMode::Additive : vf::BlendMode::Alpha;
+                item.falloff=vf::FalloffMode::None;
+            }
+            return item;
+        }
+        const auto size=kind.size_cm*.01f*(.70f+t*.65f);
+        const bool spark=kind.shape==Effect::Shape::spark ||
+                         kind.shape==Effect::Shape::impact_burst ||
+                         kind.shape==Effect::Shape::spark_spray;
         item.primitive=spark ? vf::PrimitiveKind::Billboard : vf::PrimitiveKind::Mesh;
-        item.shape=effect.kind->shape==Effect::Shape::ring ? vf::MeshShape::Ring : vf::MeshShape::Crescent;
+        item.shape=kind.shape==Effect::Shape::ring ? vf::MeshShape::Ring :
+            kind.shape==Effect::Shape::slash_triple ? vf::MeshShape::SlashTriple : vf::MeshShape::Crescent;
         item.blend=vf::BlendMode::Additive;
         item.falloff=spark ? vf::FalloffMode::Radial : vf::FalloffMode::RingBand;
-        item.position={effect.position.x,effect.position.y+age*effect.kind->rise_cm*.01f,effect.position.z};
-        item.color={c.x,c.y,c.z,(1-age)*.86f};
+        item.position=pos;
+        item.color={cr,cg,cb,(1-t)*.86f};
         item.scale={size,size,size};
-        item.euler_rad.y=effect.yaw;
-        item.emissive={c.x*.72f,c.y*.72f,c.z*.72f};
+        item.euler_rad.y=yaw;
+        item.emissive={cr*.72f,cg*.72f,cb*.72f};
         return item;
+    }
+    waterengine::vfx::VfxDrawItem effect_draw_item(const ScriptEffect& effect,float age) const {
+        return effect_draw_kind(*effect.kind,effect.position,effect.yaw,age);
+    }
+    template<size_t N>
+    void append_effect_children(std::array<waterengine::vfx::VfxDrawItem,N>& items,size_t& n,
+                                const Effect& parent,waterengine::vfx::Vec3 base,float yaw,
+                                float elapsed_ticks,int depth) const {
+        if(depth>3) return;
+        const float cs=std::cos(yaw),sn=std::sin(yaw);
+        for(const auto& layer:parent.layers) {
+            if(n>=N) return;
+            const auto it=manifest_.effects.find(layer.effect);
+            if(it==manifest_.effects.end()) continue;
+            const float child_age=(elapsed_ticks-float(layer.delay_ticks))/float(it->second.life_ticks);
+            if(child_age<0.f || child_age>=1.f) continue;
+            const auto& o=layer.offset_cm;
+            const waterengine::vfx::Vec3 pos{base.x+.01f*(cs*float(o[0])+sn*float(o[2])),
+                base.y+.01f*float(o[1]),base.z+.01f*(cs*float(o[2])-sn*float(o[0]))};
+            auto d=effect_draw_kind(it->second,pos,yaw+float(layer.yaw_degrees)*.0174532925f,child_age);
+            const float sc=float(layer.scale_percent)*.01f;
+            d.scale.x*=sc; d.scale.y*=sc; d.scale.z*=sc;
+            d.color.a*=float(layer.opacity_percent)*.01f;
+            if(d.color.a>0.f) items[n++]=d;
+            const float child_ticks=elapsed_ticks-float(layer.delay_ticks);
+            if(!it->second.layers.empty())
+                append_effect_children(items,n,it->second,pos,yaw+float(layer.yaw_degrees)*.0174532925f,
+                                       child_ticks,depth+1);
+        }
+    }
+    static constexpr unsigned spark_sprays_per_frame=2, spark_streaks=7;
+    template<size_t N>
+    void append_effect(std::array<waterengine::vfx::VfxDrawItem,N>& items,size_t& n,
+                       unsigned& spray_count,const ScriptEffect& effect,float age) const {
+        if(n>=N)return;
+        if(!effect.kind->layers.empty())
+            append_effect_children(items,n,*effect.kind,effect.position,effect.yaw,
+                                   age*float(effect.kind->life_ticks),1);
+        if(n>=N)return;
+        auto core=effect_draw_item(effect,age);
+        if(effect.kind->shape==Effect::Shape::spark_spray) {
+            if (spray_count>=spark_sprays_per_frame) return;
+            ++spray_count;
+            const float size=effect.kind->size_cm*.01f;
+            const float u=1.f-age,spread=1.f-u*u;
+            const auto tint=rgb(effect.kind->rgb);
+            if(age<.34f) {
+                auto flash=core;
+                flash.scale={size*(.42f+.15f*age),size*(.42f+.15f*age),1.f};
+                flash.color={1.f,.97f,.87f,.96f*(1.f-age/.34f)};
+                flash.emissive={1.f,.82f,.57f};
+                items[n++]=flash;
+            }
+            // Deterministic, bounded ballistic-looking flecks in world space.
+            // No emitter, extra lights or repeated hit claims. Spread is a pure
+            // function of visual time; a frozen action cannot add a second burst.
+            constexpr std::array<float,spark_streaks> bearing{-2.59f,-1.55f,-.69f,.39f,.96f,1.95f,2.89f};
+            constexpr std::array<float,spark_streaks> height{.52f,.78f,.30f,.57f,.90f,.36f,.13f};
+            for(unsigned i=0;i<spark_streaks && n<N;++i) {
+                auto ray=core;
+                const float dir=bearing[i]+effect.yaw;
+                const float reach=size*spread*(.48f+.075f*float(i));
+                const float up=height[i]*spread-.38f*age*age;
+                ray.position={effect.position.x+std::cos(dir)*reach,
+                    effect.position.y+size*up+effect.kind->rise_cm*.01f*age,
+                    effect.position.z+std::sin(dir)*reach};
+                const float fall=u*(.75f+.25f*u);
+                ray.scale={size*(.30f-.17f*age)*(i%2 ? .72f:1.f),
+                           size*(.042f-.026f*age),1.f};
+                ray.euler_rad.y=0.f;
+                ray.euler_rad.z=(i<3 ? -1.f:1.f)*(.24f+.84f*height[i]);
+                ray.color={.72f+.28f*tint.x,.31f+.69f*tint.y,.12f+.88f*tint.z,fall};
+                ray.emissive={ray.color.r*.91f,ray.color.g*.87f,ray.color.b*.80f};
+                items[n++]=ray;
+            }
+            return;
+        }
+        if(effect.kind->shape!=Effect::Shape::impact_burst){items[n++]=core;return;}
+        const auto size=core.scale.x;
+        // Hot center holding a short physical-looking streak, photographed like 2D fighting FX.
+        // These sprites are visual only; the existing confirmed contact creates just one event.
+        core.scale={size*.49f,size*.49f,1.f};
+        core.color={1.f,.95f,.78f,(1.f-age)*.94f};
+        core.emissive={.93f,.77f,.46f};
+        items[n++]=core;
+        if(age>.72f)return;
+        for(size_t i=0;i<3 && n<N;++i){
+            auto ray=core;
+            ray.scale={size*(i==0?1.83f:1.13f),size*(i==0?.105f:.068f),1.f};
+            ray.euler_rad.y=0.f;
+            ray.euler_rad.z=(i==0?-.49f:i==1?.63f:1.65f)+effect.yaw*.20f;
+            const auto c=rgb(effect.kind->rgb);
+            ray.color={.62f+.38f*c.x,.50f+.50f*c.y,.34f+.66f*c.z,(1.f-age/.73f)*.94f};
+            ray.emissive={ray.color.r*.8f,ray.color.g*.8f,ray.color.b*.8f};
+            items[n++]=ray;
+        }
     }
     bool enqueue_effect(const Effect& effect,waterengine::vfx::Vec3 position,float yaw,uint64_t now) {
         auto free=std::find_if(script_effects_.begin(),script_effects_.end(),[&](const auto& item) {
@@ -1468,6 +1858,7 @@ private:
         return {float(value>>16&255)/255.f,float(value>>8&255)/255.f,float(value&255)/255.f};
     }
     void set_environment(const waterengine::runner::SceneEnvironment* e) {
+        using namespace filament::math;
         if (e == environment_) return;
         if (!environment_fx_.apply(e)) fail("could not apply project sky or fog");
         if (!scene_lights_.apply(e)) fail("could not apply PBR scene lights");
@@ -1476,13 +1867,16 @@ private:
             << (!e->radiance->reflections.empty() && e->radiance->reflection_intensity_lux>0)
             << " specular_lux=" << e->radiance->reflection_intensity_lux << '\n';
         environment_ = e;
+        weather_index_=-1;weather_flashing_=false;weather_embers_=0.f;
         if (verify_visuals_) std::cout << "RUNNER_ATMOSPHERE sky=" << bool(e && e->sky_gradient)
             << " fog_start_cm=" << (e && e->distance_fog ? e->distance_fog->start_cm : -1)
             << " fog_end_cm=" << (e && e->distance_fog ? e->distance_fog->end_cm : -1) << '\n';
-        view_.setColorGrading(nullptr);
-        if (grade_) { engine_.destroy(grade_); grade_ = nullptr; }
-        using namespace filament::math;
-        view_.setPostProcessingEnabled(e != nullptr);
+        environment_ = e;
+        scene_antialiasing(e && e->effects &&
+            e->effects->antialiasing==waterengine::runner::SceneAntialiasing::fxaa);
+        rebuild_grade();
+        apply_view_effects(e);
+        apply_screen_vignette();
         if (!e) {
             if (provider_) provider_->setLighting(normalize(float3{.48f,.72f,.55f}),{.66f,.60f,.74f},{1,1,1});
             return;
@@ -1490,12 +1884,173 @@ private:
         const auto yaw = e->key_yaw_degrees*.01745329252f, el = e->key_elevation_degrees*.01745329252f;
         const auto dir = float3{std::sin(yaw)*std::cos(el),std::sin(el),std::cos(yaw)*std::cos(el)};
         provider_->setLighting(dir,rgb(e->fill_rgb),rgb(e->key_rgb));
-        ACESToneMapper tone;
-        grade_ = ColorGrading::Builder().toneMapper(&tone).exposure(e->exposure_tenths_ev*.1f)
-                    .contrast(e->contrast_percent*.01f).saturation(e->saturation_percent*.01f).build(engine_);
-        view_.setColorGrading(grade_);
         if (verify_visuals_) std::cout << "RUNNER_ENVIRONMENT exposure_ev=" << e->exposure_tenths_ev*.1f
-                                       << " key_yaw=" << e->key_yaw_degrees << '\n';
+                                       << " key_yaw=" << e->key_yaw_degrees
+                                       << " tonemap=" << waterengine::runner::scene_tonemap_name(e->tonemap) << '\n';
+    }
+    // Full-screen exposure/contrast/saturation/color-filter via Filament ColorGrading.
+    // Neutral weight 0 keeps the exact environment grade (old projects unchanged).
+    void rebuild_grade() {
+        if (grade_) { engine_.destroy(grade_); grade_ = nullptr; }
+        const auto& sfx = screen_fx_;
+        const bool fx_on = sfx.active && sfx.weight > 0.0001f;
+        if (!environment_ && !fx_on) {
+            view_.setPostProcessingEnabled(false);
+            view_.setColorGrading(nullptr);
+            return;
+        }
+        const float w = fx_on ? sfx.weight : 0.0f;
+        const float base_exposure = environment_ ? environment_->exposure_tenths_ev * .1f : 0.0f;
+        const float base_contrast = environment_ ? environment_->contrast_percent * .01f : 1.0f;
+        const float base_saturation = environment_ ? environment_->saturation_percent * .01f : 1.0f;
+        const float exposure = base_exposure + sfx.exposure * w;
+        const float contrast = base_contrast * (1.0f + (sfx.contrast - 1.0f) * w);
+        const float saturation = base_saturation * (1.0f + (sfx.saturation - 1.0f) * w);
+        const float fr = 1.0f + (sfx.filter_r - 1.0f) * w;
+        const float fg = 1.0f + (sfx.filter_g - 1.0f) * w;
+        const float fb = 1.0f + (sfx.filter_b - 1.0f) * w;
+        using namespace filament::math;
+        const auto build_grade = [&](const ToneMapper& tone) {
+            auto builder = ColorGrading::Builder().toneMapper(&tone).exposure(exposure)
+                .contrast(contrast).saturation(saturation);
+            if (std::abs(fr - 1.f) > 1e-4f || std::abs(fg - 1.f) > 1e-4f || std::abs(fb - 1.f) > 1e-4f)
+                builder.channelMixer(float3{fr, 0.f, 0.f}, float3{0.f, fg, 0.f}, float3{0.f, 0.f, fb});
+            grade_ = builder.build(engine_);
+        };
+        using Tone = waterengine::runner::SceneToneMapper;
+        const Tone tone_kind = environment_ ? environment_->tonemap : Tone::aces;
+        switch (tone_kind) {
+            case Tone::agx: { AgxToneMapper tone(AgxToneMapper::AgxLook::NONE); build_grade(tone); break; }
+            case Tone::filmic: { FilmicToneMapper tone; build_grade(tone); break; }
+            case Tone::pbr_neutral: { PBRNeutralToneMapper tone; build_grade(tone); break; }
+            default: { ACESToneMapper tone; build_grade(tone); break; }
+        }
+        view_.setPostProcessingEnabled(true);
+        view_.setColorGrading(grade_);
+    }
+    void apply_screen_vignette() {
+        if (!(screen_fx_.active && screen_fx_.weight > 0.0001f && screen_fx_.vignette > 0.f)) return;
+        View::VignetteOptions v{};
+        v.enabled = true;
+        v.midPoint = 0.42f;
+        v.feather = 0.55f;
+        v.roundness = 0.5f;
+        view_.setVignetteOptions(v);
+    }
+    bool screen_fx_active() const {
+        return screen_fx_.active && screen_fx_.weight > 0.0001f &&
+            (screen_fx_.exposure != 0.f || screen_fx_.contrast != 1.f || screen_fx_.saturation != 1.f ||
+             screen_fx_.filter_r != 1.f || screen_fx_.filter_g != 1.f || screen_fx_.filter_b != 1.f);
+    }
+    void apply_screen_fx(const waterengine::script::ScreenFxState& next) {
+        if (next == screen_fx_) return;
+        screen_fx_ = next;
+        rebuild_grade();
+        if (environment_) apply_view_effects(environment_);
+        apply_screen_vignette();
+        if (verify_visuals_ && screen_fx_.active) {
+            std::cout << "RUNNER_SCREEN_FX weight=" << screen_fx_.weight
+                      << " exposure=" << screen_fx_.exposure
+                      << " contrast=" << screen_fx_.contrast
+                      << " saturation=" << screen_fx_.saturation
+                      << " filter=" << screen_fx_.filter_r << "," << screen_fx_.filter_g << "," << screen_fx_.filter_b
+                      << " vignette=" << screen_fx_.vignette
+                      << " chromatic=" << screen_fx_.chromatic
+                      << " lens=" << screen_fx_.lens_distortion
+                      << " grain=" << screen_fx_.grain
+                      << " flash_alpha=" << screen_fx_.flash_alpha << '\n';
+        }
+    }
+    public:
+    bool screen_flash(uint32_t& rgb_out, float& alpha_out) const {
+        if (!screen_fx_.active || screen_fx_.weight <= 0.0001f || screen_fx_.flash_alpha <= 0.0001f) return false;
+        rgb_out = screen_fx_.flash_rgb;
+        alpha_out = std::clamp(screen_fx_.flash_alpha * screen_fx_.weight, 0.f, 1.f);
+        return true;
+    }
+    private:
+    // Screen-space quality switches are policy, not a Lua signature. A profile
+    // may request defaults; an explicit environment.effects block replaces them.
+    void apply_view_effects(const waterengine::runner::SceneEnvironment* e) {
+        using namespace waterengine::runner;
+        SceneEffects fx;
+        if (profile_ == RenderProfile::studio_hero_v1) {
+            fx.ao.enabled = true;
+            fx.ssr.enabled = true;
+            fx.ssr.max_distance_cm = 500;
+            fx.taa.enabled = true;
+            fx.shadows = SceneShadowType::pcss;
+            fx.dithering = true;
+        }
+        if (e && e->effects) fx = *e->effects;
+        const auto quality = [](SceneAoQuality q) {
+            switch (q) {
+                case SceneAoQuality::low: return QualityLevel::LOW;
+                case SceneAoQuality::medium: return QualityLevel::MEDIUM;
+                case SceneAoQuality::ultra: return QualityLevel::ULTRA;
+                default: return QualityLevel::HIGH;
+            }
+        };
+        View::AmbientOcclusionOptions ao{};
+        ao.enabled = fx.ao.enabled;
+        ao.aoType = fx.ao.type == SceneAoType::sao ? View::AmbientOcclusionOptions::AmbientOcclusionType::SAO
+                                                  : View::AmbientOcclusionOptions::AmbientOcclusionType::GTAO;
+        ao.radius = fx.ao.radius_cm * .01f;
+        ao.intensity = fx.ao.intensity_percent * .01f;
+        ao.quality = quality(fx.ao.quality);
+        ao.lowPassFilter = quality(fx.ao.quality);
+        ao.upsampling = fx.ao.quality == SceneAoQuality::low ? QualityLevel::LOW : QualityLevel::MEDIUM;
+        ao.bentNormals = fx.ao.bent_normals;
+        ao.resolution = 1.0f;
+        view_.setAmbientOcclusionOptions(ao);
+
+        View::ScreenSpaceReflectionsOptions ssr{};
+        ssr.enabled = fx.ssr.enabled;
+        ssr.maxDistance = fx.ssr.max_distance_cm * .01f;
+        ssr.thickness = .1f;
+        ssr.bias = .01f;
+        ssr.stride = 2.f;
+        view_.setScreenSpaceReflectionsOptions(ssr);
+
+        View::TemporalAntiAliasingOptions taa{};
+        taa.enabled = fx.taa.enabled;
+        taa.feedback = fx.taa.feedback_percent * .01f;
+        taa.lodBias = -1.f;
+        taa.sharpness = 0.f;
+        view_.setTemporalAntiAliasingOptions(taa);
+
+        View::DepthOfFieldOptions dof{};
+        dof.enabled = fx.dof.enabled;
+        dof.cocScale = fx.dof.coc_scale_percent * .01f;
+        dof.maxApertureDiameter = fx.dof.max_aperture_mm * .001f;
+        dof.filter = View::DepthOfFieldOptions::Filter::MEDIAN;
+        view_.setDepthOfFieldOptions(dof);
+
+        View::VignetteOptions vignette{};
+        vignette.enabled = fx.vignette.enabled;
+        vignette.midPoint = fx.vignette.mid_point_percent * .01f;
+        vignette.feather = fx.vignette.feather_percent * .01f;
+        vignette.roundness = .5f;
+        view_.setVignetteOptions(vignette);
+
+        view_.setDithering(fx.dithering ? Dithering::TEMPORAL : Dithering::NONE);
+        switch (fx.shadows) {
+            case SceneShadowType::pcss: view_.setShadowType(View::ShadowType::PCSS); break;
+            case SceneShadowType::vsm: view_.setShadowType(View::ShadowType::VSM); break;
+            default: view_.setShadowType(View::ShadowType::PCF); break;
+        }
+        View::SoftShadowOptions soft{};
+        soft.penumbraScale = fx.penumbra_percent * .01f;
+        view_.setSoftShadowOptions(soft);
+        View::VsmShadowOptions vsm{};
+        vsm.mipmapping = true;
+        vsm.highPrecision = true;
+        view_.setVsmShadowOptions(vsm);
+        if (verify_visuals_) std::cout << "RUNNER_VIEW_EFFECTS ao=" << fx.ao.enabled
+            << " taa=" << fx.taa.enabled << " ssr=" << fx.ssr.enabled
+            << " dof=" << fx.dof.enabled << " vignette=" << fx.vignette.enabled
+            << " dithering=" << fx.dithering << " shadows=" << scene_shadow_type_name(fx.shadows)
+            << " tonemap=" << (e ? scene_tonemap_name(e->tonemap) : std::string_view{"aces"}) << '\n';
     }
     float director_fraction(const DirectorCue& c) const {
         const auto age = presentation_step_-c.started;
@@ -1517,6 +2072,7 @@ private:
         return {double(frame.x[seat])/effect_units_per_meter,height+actors_[seat].elevation,
                 double(frame.z[seat])/effect_units_per_meter};
     }
+    double overlay_age_ms() const { return double(presentation_step_ - camera_overlay_start_) * 1000.0 / 60.0; }
     void output_camera(Camera& camera, filament::math::double3 eye, filament::math::double3 focus,
                        double fov, double aspect,std::optional<filament::math::double3> rig_up={},double near_clip=.05) {
         using namespace filament::math;
@@ -1539,6 +2095,24 @@ private:
                 eye.y += std::cos(life*1.8)*shake*.65;
             }
         }
+        if (camera_overlay_.active) {
+            // Layered overlay: independent from the director cue, so an absolute
+            // shot and hit shake/FOV pulse can coexist without overwriting each other.
+            const double age_ms = overlay_age_ms();
+            const auto envelope = [&](uint32_t duration_ms, double value) {
+                if (duration_ms == 0 || value == 0.0) return 0.0;
+                if (age_ms >= double(duration_ms)) return 0.0;
+                double a = 1.0 - age_ms / double(duration_ms);
+                if (camera_overlay_.smoothstep) a = a * a * (3.0 - 2.0 * a);
+                return value * a;
+            };
+            const double shake = envelope(camera_overlay_.shake_ms, double(camera_overlay_.shake_intensity)) * .037;
+            const double life = double(presentation_step_);
+            eye.x += std::sin(life * 2.7) * shake;
+            eye.y += std::cos(life * 1.8) * shake * .65;
+            eye.z += std::sin(life * 2.1 + 1.3) * shake * .35;
+            fov += envelope(camera_overlay_.fov_ms, double(camera_overlay_.fov_delta_deg));
+        }
         if (length(eye-focus)<.1) eye.z += .12;
         const auto axis=normalize(eye-focus);
         presented_eye_=eye;
@@ -1550,6 +2124,59 @@ private:
     void load_character(Model& model,const waterengine::runner::CharacterVisual& info,uint32_t seat=0) {
         load(model,info,&info.animations,seat);
         configure_actor(model,info);
+    }
+    void spring_update(Model& model,float dt_seconds) {
+        if(model.spring.chain_count()) model.spring.update(engine_,dt_seconds);
+    }
+    void bind_spring_bones(Model& model,const Character& info) {
+        using namespace waterengine::animation;
+        auto& tm=engine_.getTransformManager();
+        for(const auto& spec:info.spring_bones) {
+            utils::Entity root=model.asset->getFirstEntityByName(spec.root.c_str());
+            if(root.isNull()) fail("spring bone root missing: "+spec.root+" ("+path_utf8(info.model)+")");
+            const auto root_inst=tm.getInstance(root);
+            if(!root_inst) fail("spring bone root has no transform: "+spec.root);
+            const auto root_world=tm.getWorldTransform(root_inst);
+            const auto axis_n=[](const auto& c){const auto v=filament::math::float3{c.x,c.y,c.z};
+                const float l=std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);
+                return l>1e-6f ? v/l : filament::math::float3{0,0,0};};
+            const auto root_x=axis_n(root_world[0]),root_y=axis_n(root_world[1]),root_z=axis_n(root_world[2]);
+            std::vector<utils::Entity> bones;
+            SpringChainConfig cfg;
+            cfg.gravity={0.f,-9.81f,0.f};
+            cfg.gravity_scale=float(spec.gravity_percent)*.01f;
+            cfg.substeps=1;
+            filament::math::float3 prev_world{root_world[3].x,root_world[3].y,root_world[3].z};
+            for(const auto& name:spec.bones) {
+                if(model.asset->getEntitiesByName(name.c_str(),nullptr,0)!=1)
+                    fail("spring bone missing or ambiguous: "+name+" ("+path_utf8(info.model)+")");
+                utils::Entity bone{};
+                model.asset->getEntitiesByName(name.c_str(),&bone,1);
+                const auto inst=tm.getInstance(bone);
+                if(!inst) fail("spring bone has no transform: "+name);
+                const auto world=tm.getWorldTransform(inst);
+                const filament::math::float3 pos{world[3].x,world[3].y,world[3].z};
+                const auto diff=pos-prev_world;
+                const float len=std::sqrt(diff.x*diff.x+diff.y*diff.y+diff.z*diff.z);
+                if(!(len>1e-4f)) fail("spring bone rest length is zero: "+name);
+                const auto dir_local=filament::math::float3{
+                    root_x.x*diff.x+root_x.y*diff.y+root_x.z*diff.z,
+                    root_y.x*diff.x+root_y.y*diff.y+root_y.z*diff.z,
+                    root_z.x*diff.x+root_z.y*diff.y+root_z.z*diff.z}/len;
+                SpringBoneNodeConfig node;
+                node.local_rest_direction={dir_local.x,dir_local.y,dir_local.z};
+                node.bone_length=len;
+                node.stiffness=float(spec.stiffness_percent)*.01f;
+                node.drag=float(spec.drag_percent)*.01f;
+                node.radius=float(spec.radius_cm)*.01f;
+                node.max_angle_rad=spec.max_angle_degrees>0 ? float(spec.max_angle_degrees)*.0174532925f : 0.f;
+                cfg.nodes.push_back(node);
+                bones.push_back(bone);
+                prev_world=pos;
+            }
+            if(!model.spring.add_chain(root,std::move(bones),std::move(cfg)))
+                fail("spring bone chain rejected: "+spec.root);
+        }
     }
     void configure_actor(Model& model,const Character& info) {
         if (info.camera_radius_cm) model.radius_override = *info.camera_radius_cm*.01;
@@ -1571,6 +2198,7 @@ private:
             model.rules[i].loop = i == WE_POSE_IDLE || i == WE_POSE_WALK;
             if (info.animation_playback[i]) model.rules[i] = *info.animation_playback[i];
         }
+        bind_spring_bones(model,info);
     }
     void transform(const Model& m, filament::math::float3 translation) {
         using namespace filament::math;
@@ -2000,7 +2628,25 @@ private:
             std::cerr << "RUNNER_PREVIEW_STREAM_FAILED fighter=" << pending << " error=" << e.what() << '\n';
         }
     }
+    void clear_scene_model(Model& b) {
+        if (b.asset) {
+            scene_.removeEntities(b.asset->getEntities(),b.asset->getEntityCount());
+            b.asset_owner->destroyAsset(b.asset);
+        }
+        b={};
+    }
     void release() {
+        director_.reset();
+        camera_overlay_ = {};
+        camera_overlay_start_ = 0;
+        if (screen_fx_.active) {
+            screen_fx_ = {};
+            rebuild_grade();
+            if (environment_) apply_view_effects(environment_);
+        }
+        for (auto& [id,slot]:script_scene_models_) clear_scene_model(slot.body);
+        script_scene_models_.clear();
+        reported_scene_model_=false;
         camera_occlusion_.clear();
         abandon_preview();
         evict_preview();
@@ -2028,6 +2674,14 @@ private:
     Engine& engine_;
     Scene& scene_;
     View& view_;
+    const bool legacy_view_;
+    const waterengine::runner::RenderProfile profile_;
+    bool inspection_active_ = false;
+    View::MultiSampleAntiAliasingOptions saved_msaa_{};
+    View::BloomOptions saved_bloom_{};
+    bool scene_fxaa_ = false;
+    View::AntiAliasing scene_aa_before_ = View::AntiAliasing::NONE;
+    View::MultiSampleAntiAliasingOptions scene_msaa_before_{};
     const Presentation& manifest_;
     FilamentEnvironment environment_fx_;
     FilamentSceneLights scene_lights_;
@@ -2035,6 +2689,9 @@ private:
     const waterengine::runner::SceneEnvironment* environment_ = nullptr;
     ColorGrading* grade_ = nullptr;
     std::optional<DirectorCue> director_;
+    waterengine::script::CameraOverlayCommand camera_overlay_;
+    uint64_t camera_overlay_start_ = 0;
+    waterengine::script::ScreenFxState screen_fx_;
     std::vector<waterengine::script::MaterialFabric> fabric_;
     std::array<ScriptEffect,32> script_effects_{};
     std::set<std::string> reported_missing_;
@@ -2047,12 +2704,17 @@ private:
     utils::NameComponentManager names_{utils::EntityManager::get()};
     FilamentVfxRenderer effects_;
     std::array<Texture*,waterengine::runner::projectile_atlas_max_slots> projectile_textures_{};
+    std::vector<Texture*> effect_textures_;
+    std::map<const Effect*,uint16_t> effect_texture_slots_;
     Texture* white_ = nullptr;
     std::unique_ptr<ToonMaterialProvider> provider_;
     gltfio::AssetLoader* loader_ = nullptr;
     gltfio::AssetLoader* pbr_loader_ = nullptr;
     std::unique_ptr<gltfio::MaterialProvider> pbr_provider_;
     Model level_;
+    struct ScriptSceneModel { uint32_t role{}; bool pbr{}; Model body; };
+    std::map<uint32_t,ScriptSceneModel> script_scene_models_;
+    bool reported_scene_model_=false;
     std::array<Model, 2> actors_{}, attachments_{};
     std::array<utils::Entity, 2> sockets_{};
     std::array<std::string,2> socket_name_{};
@@ -2077,6 +2739,9 @@ private:
     std::optional<HeldPreview> held_preview_;
     uint32_t preview_id_ = 0, preview_epoch_ = 0;
     uint64_t preview_tick_ = 0;
+    int weather_index_{-1};
+    bool weather_flashing_{};
+    float weather_embers_{};
     uint64_t ambient_started_{},ambient_sampled_tick_{~uint64_t(0)};
     int ambient_clip_=-1;
     float ambient_duration_=0.f;
@@ -2674,7 +3339,8 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
                                       const std::filesystem::path& window_icon,
                                       bool frame_rate_overlay,bool paced_fps_replay,
                                       const waterengine::runner::touch_preview::Layout* phone_layout,
-                                      const waterengine::script::RunnerState* phone_flow) {
+                                      const waterengine::script::RunnerState* phone_flow,
+                                      waterengine::runner::RenderProfile render_profile,const AuthorUiDesktop* author_ui) {
     const bool hidden = (smoke || replay_done) && !paced_fps_replay;
     const bool single_replay_step = capture || frame_timing_path || paced_fps_replay;
     std::optional<ReplayFrameTiming> timing;
@@ -2718,7 +3384,7 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         return {0, "cannot initialize Filament on the SDL window"};
     }
     auto& engine = *render.engine;
-    render.swap = engine.createSwapChain(native, capture ? SwapChain::CONFIG_READABLE : 0);
+    render.swap = engine.createSwapChain(native, (capture || (author_ui && !author_ui->output.empty())) ? SwapChain::CONFIG_READABLE : 0);
     render.renderer = engine.createRenderer();
     render.scene = engine.createScene();
     render.view = engine.createView();
@@ -2729,6 +3395,19 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
     render.camera_view->lookAt({0, 3, 8}, {0, 1, 0}, {0,1,0});
     render.camera_view->setProjection(55, double(width)/double(height), .05, 400.0);
     render.view->setPostProcessingEnabled(false);
+    if (render_profile != waterengine::runner::RenderProfile::legacy) {
+        const auto p=waterengine::runner::desktop_render_profile(render_profile);
+        render.view->setAntiAliasing(p.fxaa ? View::AntiAliasing::FXAA : View::AntiAliasing::NONE);
+        View::MultiSampleAntiAliasingOptions msaa{};
+        msaa.enabled=p.samples>1; msaa.sampleCount=static_cast<uint8_t>(p.samples);
+        render.view->setMultiSampleAntiAliasingOptions(msaa);
+        View::BloomOptions bloom{};
+        bloom.enabled=p.bloom>0.f; bloom.strength=p.bloom; bloom.threshold=true;
+        render.view->setBloomOptions(bloom);
+        std::cout << "RUNNER_RENDER_PROFILE selected=" << waterengine::runner::render_profile_name(render_profile)
+                  << " requested_msaa=" << p.samples << " fxaa=" << p.fxaa
+                  << " bloom=" << p.bloom << " shadow_cap=" << p.shadow_map << '\n';
+    }
     const char* base = SDL_GetBasePath();
     if (!base || !render.hud.init(engine, std::string(base) + "hud_overlay.filamat")) {
         return {0, "cannot initialize the HUD renderer"};
@@ -2736,7 +3415,8 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
 
     std::unique_ptr<ProjectVisuals> project;
     if (presentation && (native_frame || (flow && !presentation->levels.empty()))) {
-        project = std::make_unique<ProjectVisuals>(engine, *render.scene, *render.view, *presentation);
+        project = std::make_unique<ProjectVisuals>(engine, *render.scene, *render.view, *presentation,
+            render_profile == waterengine::runner::RenderProfile::legacy, render_profile);
         project->initialize(base, hidden && !timing);
         project->profile_preview(bool(timing));
     } else if (native_frame && !init_arena(render, base)) {
@@ -2749,14 +3429,14 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         wave.emplace(capture->directory / "audio.wav");
         if (!wave->good()) return {0,"could not create replay audio"};
     }
-    RunnerAudio audio(presentation,hidden);
+    RunnerAudio audio(author_ui?nullptr:presentation,hidden || author_ui);
     waterengine::input::ButtonLatch buttons;
     waterengine::script::RunnerInput controls{};
     UiInputRouter ui_input;
     DesktopDisplay desktop_display;
     namespace touch=waterengine::runner::touch_preview;
     std::optional<touch::Controller> phone;
-    if(phone_layout)phone.emplace(*phone_layout);
+    if (phone_layout && (!author_ui || author_ui->start_touch)) phone.emplace(*phone_layout);
     bool phone_battle=false,phone_ctrl=false,phone_pin=false;
     unsigned phone_directions=0;
     constexpr int64_t mouse_primary=-63,mouse_secondary=-62;
@@ -2953,6 +3633,9 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         }
         return true;
     };
+    bool author_copy=false,author_shot=false;
+    unsigned author_size=0;
+    std::string author_title;
     while (true) {
         const bool accept_battle_buttons = authored_controls && native_frame &&
             visuals.active && !visuals.paused && native_frame->phase==WE_MATCH_FIGHTING &&
@@ -2969,10 +3652,13 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         ui_input.sync(lua.ui_frame());
         if(phone) {
             using touch::Mode;
-            const bool playing=native_frame && visuals.active && !visuals.paused &&
+            const auto author_pads=author_ui?lua.author_ui_touch_mode():0u;
+            const bool playable=native_frame && visuals.active && !visuals.paused &&
                 native_frame->phase==WE_MATCH_FIGHTING && !lua.ui_frame().block_battle_controls;
-            const auto mode=playing?(visuals.direct_seat?Mode::online:
-                phone_flow && phone_flow->mode=="practice"?Mode::practice:Mode::versus):
+            const bool playing=playable || (author_pads && !lua.ui_frame().block_battle_controls);
+            const auto mode=playing?(author_pads?
+                (author_pads==3?Mode::online:author_pads==2?Mode::practice:Mode::versus):
+                visuals.direct_seat?Mode::online:phone_flow && phone_flow->mode=="practice"?Mode::practice:Mode::versus):
                 lua.ui_frame().hide_legacy && !lua.ui_frame().commands.empty()?Mode::count:
                 visuals.paused?Mode::paused:visuals.active?Mode::result:Mode::menu;
             if(playing!=phone_battle){phone_mouse={};phone_pin=false;phone_directions=0;}
@@ -2981,6 +3667,36 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (author_ui && event.type==SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                switch(event.key.scancode) {
+                case SDL_SCANCODE_LEFT: controls.left=true;continue;
+                case SDL_SCANCODE_RIGHT: controls.right=true;continue;
+                case SDL_SCANCODE_UP: controls.up=true;continue;
+                case SDL_SCANCODE_DOWN: controls.down=true;continue;
+                case SDL_SCANCODE_ESCAPE: controls.back=true;continue;
+                case SDL_SCANCODE_R: controls.restart=true;continue;
+                case SDL_SCANCODE_F6:
+                    if (phone_layout) {
+                        if (phone) phone.reset(); else phone.emplace(*phone_layout);
+                        phone_mouse={};phone_pin=false;phone_ctrl=false;phone_directions=0;phone_battle=false;
+                        ui_input.focus_lost();
+                        author_title.clear();
+                    }
+                    continue;
+                case SDL_SCANCODE_F7: {
+                    const std::array<std::array<int,2>,3> sizes{{{1280,720},{960,540},{1366,640}}};
+                    author_size=(author_size+1)%static_cast<unsigned>(sizes.size());
+                    SDL_SetWindowSize(window.get(),sizes[author_size][0],sizes[author_size][1]);
+                    continue;
+                }
+                case SDL_SCANCODE_F8: author_copy=true;continue;
+                case SDL_SCANCODE_F9:
+                    if (!author_ui->output.empty()) author_shot=true;
+                    else std::cout << "WATERENGINE_UI_PREVIEW_NO_OUTPUT: use --ui-output\n";
+                    continue;
+                default:break;
+                }
+            }
             if (event.type==SDL_EVENT_WINDOW_RESIZED || event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
                 ui_input.metrics(*window);
             if(phone && !hidden && route_phone(event,false)) continue;
@@ -3207,7 +3923,7 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
             if(phone)routed.touch_preview=true;
             if (flow && !phone) routed.desktop_window=desktop_display.snapshot(*window);
             tick(input, routed);
-            if (flow && !phone && desktop_display.apply(*window,lua.ui_frame().desktop_window)) {
+            if (!author_ui && flow && !phone && desktop_display.apply(*window,lua.ui_frame().desktop_window)) {
                 ui_input.metrics(*window);
                 if (ui_input.w>0 && ui_input.h>0) { w=ui_input.w; h=ui_input.h; }
             }
@@ -3218,6 +3934,7 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
                 capture_progress = SDL_GetTicksNS();
             }
             audio.state(visuals,native_frame,lua.audio_mix());
+            audio.apply_filter(lua);
             if (project) {
                 if (visuals.active) {
                     project->tick(visuals,*native_frame,input,lua,audio);
@@ -3273,6 +3990,18 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
         auto authored_hud=copy_hud(lua.hud_state(),lua.runner_menu(),lua.ui_frame());
         authored_hud.authored_insets=ui_input.insets;
         authored_hud.authored_input=ui_input.state;
+        if (project && w > 0 && h > 0) {
+            uint32_t flash_rgb = 0; float flash_alpha = 0.f;
+            if (project->screen_flash(flash_rgb, flash_alpha)) {
+                using Command = waterengine::script::UiCommand;
+                Command flash;
+                flash.kind = Command::Kind::rect;
+                flash.space = Command::Space::viewport;
+                flash.x = 0; flash.y = 0; flash.w = float(w); flash.h = float(h);
+                flash.color = (flash_rgb << 8) | uint32_t(std::clamp(flash_alpha, 0.f, 1.f) * 255.f + .5f);
+                authored_hud.authored_ui.commands.push_back(flash);
+            }
+        }
         if(phone && w>0 && h>0){
             using Command=waterengine::script::UiCommand;
             const float sx=1280.f/w,sy=720.f/h;
@@ -3286,13 +4015,26 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
             constexpr std::array labels={"","A","B","C","DASH","JUMP","UP","DOWN","LEFT","RIGHT","OK","PAUSE","RESET"};
             for(size_t i=0;i<phone->pads().size();++i){
                 const auto& p=phone->pads()[i];
-                add(p.center,p.radius,phone->active(i)?0x68A8D088u:0x193454A6u);
-                if(p.action==touch::Action::move) {
+                const auto center=phone->center(i);
+                const bool pressed=phone->active(i), movement=p.action==touch::Action::move;
+                const bool icon=!p.icon.empty() && presentation && presentation->ui_images.contains(std::string(p.icon));
+                add(center,p.radius,pressed?0x276871D7u:0x10213CB8u);
+                if(icon){
+                    const auto r=p.radius*(movement?.89f:.78f);
+                    Command image; image.kind=Command::Kind::image;image.space=Command::Space::viewport;
+                    image.x=(center.x-r)*sx;image.y=(center.y-r)*sy;image.w=2*r*sx;image.h=2*r*sy;
+                    image.asset=p.icon;image.color=pressed?0xFFF4DDFFu:0xFFFFFFFFu;
+                    authored_hud.authored_ui.commands.push_back(std::move(image));
+                }
+                if(movement) {
                     const auto t=phone->stick();
-                    add({p.center.x+.65f*t.x,p.center.y+.65f*t.y},p.radius*.39f,0x85A7CDD0u,true);
-                }else{
+                    const float knob=phone_layout->floating?.267f:.39f;
+                    const float travel=phone_layout->floating?1.f:.65f;
+                    add({center.x+travel*t.x,center.y+travel*t.y},p.radius*knob,
+                        pressed?0xBCF2EACCu:0x7AB6D6CFu,true);
+                }else if(!icon){
                     Command text;text.kind=Command::Kind::text;text.align=Command::Align::center;
-                    text.x=(p.center.x-p.radius)*sx;text.y=(p.center.y-p.radius*.42f)*sy;
+                    text.x=(center.x-p.radius)*sx;text.y=(center.y-p.radius*.42f)*sy;
                     text.w=2*p.radius*sx;text.h=.98f*p.radius*sy;
                     text.size=std::min(24.f,0.49f*p.radius*sy);text.color=0xE0EFFBFFu;
                     text.space=Command::Space::viewport;
@@ -3356,7 +4098,41 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
             renderer.render(render.view);
             render.hud.render(renderer);
             if(show_fps) render.performance_badge.render(renderer);
-            if (capture && step >= capture->first_step && captured < capture->max_images &&
+            if (author_ui) {
+                const std::string shown=lua.author_ui_label();
+                if (shown!=author_title) {
+                    author_title=shown;
+                    SDL_SetWindowTitle(window.get(),(title+" | UI Preview | "+shown+
+                        (phone?" | Touch":" | Desktop")+
+                        "   [Esc index / arrows / F6 touch / F7 size / F8 copy / F9 shot]").c_str());
+                }
+                if (author_copy || author_shot) {
+                    std::string text="UI review: "+title+" | "+shown+
+                        "\nLayout: "+lua.ui_frame().layout_id+
+                        " | "+std::to_string(w)+"x"+std::to_string(h)+
+                        " | "+(phone?"Windows touch preview":"Windows desktop")+
+                        " | Build: "+(author_ui->review_build.empty()?"unlabelled":author_ui->review_build);
+                    if (author_shot) {
+                        const auto now=std::chrono::system_clock::now().time_since_epoch();
+                        const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+                        const auto filename="ui-"+std::to_string(stamp)+"-"+std::to_string(frames)+".png";
+                        const auto path=author_ui->output/filename;
+                        std::error_code error;
+                        if (std::filesystem::exists(path,error) || error)
+                            return {frames,"could not allocate the UI preview screenshot"};
+                        if (!capture_frame(engine,renderer,w,h,path))
+                            return {frames, std::string("could not write UI preview image: ")+SDL_GetError()};
+                        text+="\nScreenshot: "+filename;
+                        std::cout << "WATERENGINE_UI_PREVIEW_SCREENSHOT " << filename << '\n';
+                    }
+                    if (!SDL_SetClipboardText(text.c_str()))
+                        std::cerr << "WATERENGINE_UI_PREVIEW_CLIPBOARD " << SDL_GetError() << '\n';
+                    author_copy=false;
+                }
+            }
+            if (author_shot) {
+                author_shot=false; // capture_frame already ended the frame.
+            } else if (capture && step >= capture->first_step && captured < capture->max_images &&
                 (step - capture->first_step) % capture->stride == 0) {
                 std::ostringstream name;
                 name << "frame-" << std::setw(6) << std::setfill('0') << captured++ << ".png";
@@ -3435,4 +4211,3 @@ RunnerWindowResult run_project_window(const std::string& title, int width, int h
 }
 
 } // namespace desktop
-

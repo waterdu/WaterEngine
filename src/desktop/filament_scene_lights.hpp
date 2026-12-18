@@ -36,12 +36,26 @@ public:
             if (!reflection_) return false;
         }
         const float ibl_intensity=static_cast<float>(reflection_lux>0?reflection_lux:spec.ambient_lux);
+        ambient_base_=ibl_intensity;
         if (ibl_intensity>0) {
             // Filament has one IBL intensity. Scale the explicit diffuse
             // coefficient to keep diffuse energy independent of the specular map.
-            const float3 spherical_harmonics[1]={color*(static_cast<float>(spec.ambient_lux)/ibl_intensity)};
+            const float diffuse_scale=static_cast<float>(spec.ambient_lux)/ibl_intensity;
             IndirectLight::Builder builder;
-            builder.irradiance(1,spherical_harmonics).intensity(ibl_intensity);
+            if (radiance && radiance->has_irradiance_sh) {
+                // Baked 3-band irradiance SH carries the environment's directional
+                // diffuse shape; its luminance mean is 1 so ambient_lux keeps owning
+                // the overall diffuse energy budget.
+                float3 spherical_harmonics[9];
+                for (size_t i=0;i<9;++i) {
+                    const auto& c=radiance->irradiance_sh[i];
+                    spherical_harmonics[i]=float3{c[0],c[1],c[2]}*diffuse_scale;
+                }
+                builder.irradiance(3,spherical_harmonics).intensity(ibl_intensity);
+            } else {
+                const float3 spherical_harmonics[1]={color*diffuse_scale};
+                builder.irradiance(1,spherical_harmonics).intensity(ibl_intensity);
+            }
             if (reflection_) builder.reflections(reflection_);
             ambient_=builder.build(engine_);
             if (!ambient_) return false;
@@ -79,7 +93,11 @@ public:
         }
         return true;
     }
-    void animate(float seconds) {
+    void animate(float seconds,float local_ambient=1.f) {
+        if(ambient_ && local_ambient!=ambient_multiplier_){
+            ambient_->setIntensity(ambient_base_*local_ambient);
+            ambient_multiplier_=local_ambient;
+        }
         if(flickers_.empty()) return;
         auto& manager=engine_.getLightManager();
         for(const auto& pulse:flickers_) {
@@ -100,8 +118,11 @@ public:
         }
     }
 private:
+    float ambient_base_{},ambient_multiplier_{1.f};
     void clear() {
         shadows_=false;
+        ambient_base_=0.f;
+        ambient_multiplier_=1.f;
         flickers_.clear();
         for (auto entity:lights_) {
             scene_.remove(entity);
@@ -129,4 +150,3 @@ private:
     bool shadows_{};
 };
 } // namespace desktop
-

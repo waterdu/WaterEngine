@@ -29,3 +29,15 @@ The exact archive names, official download URLs and SHA-256 digests are in [the 
 Use the from-source commands above for this preview. Do not assume a prebuilt Windows SDK is ready to redistribute: separately validate the runnable DLL/import closure on a clean Windows installation and review notices/redistribution terms for the actual dependencies bundled. Game runtime plugins and proprietary content are not distributed here.
 
 [Android preview and its device-validation boundary](../android/ANDROID_PLAYER.md).
+
+### Open the 3D Studio author template
+
+After building the Windows Runner above, use the checkout's Studio entry point:
+
+    .\New3DStudio.cmd -RunnerPath .\build\preview\waterengine_runner.exe -Verify
+
+Pass -Destination with a new folder to create a standalone Lua/JSON/asset
+project. Follow [3D Studio](STUDIO_3D_PROFILE.md) and
+[UI author preview](AUTHOR_UI_PREVIEW.md) for the source workflow. These
+commands do not require a native game plug-in. The source workflow does not
+imply these tools are included in the minimal Windows SDK.

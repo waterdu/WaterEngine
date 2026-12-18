@@ -149,7 +149,7 @@ bool uploadDynamicGeometry(Engine& engine,
 
 } // namespace
 
-bool FilamentVfxRenderer::build_shared_geometries(bool prisms) {
+bool FilamentVfxRenderer::build_shared_geometries(bool prisms, bool slash_triple) {
     // 1. Unit XY Quad centered at origin [-0.5, +0.5].
     {
         const VfxVertex v[4] = {
@@ -226,6 +226,33 @@ bool FilamentVfxRenderer::build_shared_geometries(bool prisms) {
             }
         }
         if (!uploadDynamicGeometry(*engine_, v, idx, geom_crescent_.vb, geom_crescent_.ib, geom_crescent_.index_count)) return false;
+    }
+
+    // Three visual-only tapered streaks in one shared XZ mesh.
+    if (slash_triple) {
+        constexpr int segments = 24;
+        std::vector<VfxVertex> v;
+        std::vector<uint16_t> idx;
+        v.reserve(3*segments*2); idx.reserve(3*(segments-1)*6);
+        for (int lane=0; lane<3; ++lane) {
+            const float side=float(lane-1);
+            for (int i=0; i<segments; ++i) {
+                const float u=float(i)/float(segments-1);
+                const float a=(u-.5f)*(2.75f-.18f*side)+side*.11f;
+                const float taper=std::sin(kPi*u);
+                const float radius=.79f+.205f*side+.043f*side*(u-.5f);
+                const float inner=radius-(.102f-.016f*std::abs(side))*taper;
+                const float y=.018f+side*.035f;
+                const float ca=std::cos(a),sa=std::sin(a);
+                const auto n=uint16_t(v.size());
+                v.push_back({{inner*ca,y,inner*sa},{0.f,u}});
+                v.push_back({{radius*ca,y,radius*sa},{1.f,u}});
+                if (i+1<segments) idx.insert(idx.end(),{n,uint16_t(n+2),uint16_t(n+1),
+                                                       uint16_t(n+1),uint16_t(n+2),uint16_t(n+3)});
+            }
+        }
+        if (!uploadDynamicGeometry(*engine_,v,idx,geom_slash_triple_.vb,geom_slash_triple_.ib,
+                                   geom_slash_triple_.index_count)) return false;
     }
 
     // 5. Unit Octahedron (for cores, shards, shields, impact bursts).
@@ -355,13 +382,14 @@ bool FilamentVfxRenderer::init(Engine& engine,
         return false;
     }
 
-    if (!build_shared_geometries(cfg.prism_capacity>0) ||
+    if (!build_shared_geometries(cfg.prism_capacity>0,cfg.slash_triple_capacity>0) ||
         !allocate_subpool(pool_billboard_, geom_quad_, cfg.billboard_capacity) ||
         !allocate_subpool(pool_trail_, geom_ribbon_, cfg.trail_capacity) ||
         !allocate_subpool(pool_beam_, geom_ribbon_, cfg.beam_capacity) ||
         !allocate_subpool(pool_quad_, geom_quad_, cfg.quad_capacity) ||
         !allocate_subpool(pool_ring_, geom_ring_, cfg.ring_capacity) ||
         !allocate_subpool(pool_crescent_, geom_crescent_, cfg.crescent_capacity) ||
+        (cfg.slash_triple_capacity && !allocate_subpool(pool_slash_triple_, geom_slash_triple_, cfg.slash_triple_capacity)) ||
         !allocate_subpool(pool_octa_, geom_octa_, cfg.octahedron_capacity) ||
         !allocate_subpool(pool_disc_, geom_disc_, cfg.disc_capacity)) {
         shutdown();
@@ -413,6 +441,7 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
     pool_quad_.used = 0;
     pool_ring_.used = 0;
     pool_crescent_.used = 0;
+    pool_slash_triple_.used = 0;
     pool_octa_.used = 0;
     pool_disc_.used = 0;
     for (auto& p:pool_prisms_) p.used=0;
@@ -438,6 +467,7 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
                     case vfx::MeshShape::Quad:       target = &pool_quad_; break;
                     case vfx::MeshShape::Ring:       target = &pool_ring_; break;
                     case vfx::MeshShape::Crescent:   target = &pool_crescent_; break;
+                    case vfx::MeshShape::SlashTriple:target = &pool_slash_triple_; break;
                     case vfx::MeshShape::Octahedron: target = &pool_octa_; break;
                     case vfx::MeshShape::Disc:       target = &pool_disc_; break;
                     case vfx::MeshShape::Prism4:     target = &pool_prisms_[0]; break;
@@ -495,6 +525,7 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
     hideUnused(pool_quad_);
     hideUnused(pool_ring_);
     hideUnused(pool_crescent_);
+    hideUnused(pool_slash_triple_);
     hideUnused(pool_octa_);
     hideUnused(pool_disc_);
     for (auto& p:pool_prisms_) hideUnused(p);
@@ -518,6 +549,7 @@ void FilamentVfxRenderer::hide_all() noexcept {
     hidePool(pool_quad_);
     hidePool(pool_ring_);
     hidePool(pool_crescent_);
+    hidePool(pool_slash_triple_);
     hidePool(pool_octa_);
     hidePool(pool_disc_);
     for (auto& p:pool_prisms_) hidePool(p);
@@ -559,6 +591,7 @@ void FilamentVfxRenderer::shutdown() noexcept {
     destroy_subpool(pool_quad_);
     destroy_subpool(pool_ring_);
     destroy_subpool(pool_crescent_);
+    destroy_subpool(pool_slash_triple_);
     destroy_subpool(pool_octa_);
     destroy_subpool(pool_disc_);
     for (auto& p:pool_prisms_) destroy_subpool(p);
@@ -567,6 +600,7 @@ void FilamentVfxRenderer::shutdown() noexcept {
     destroy_geometry(geom_ribbon_);
     destroy_geometry(geom_ring_);
     destroy_geometry(geom_crescent_);
+    destroy_geometry(geom_slash_triple_);
     destroy_geometry(geom_octa_);
     destroy_geometry(geom_disc_);
     for (auto& mesh:geom_prisms_) destroy_geometry(mesh);

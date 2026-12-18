@@ -1,5 +1,6 @@
 #include "audio_player.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -148,6 +149,62 @@ int main() {
             std::cerr << "BGM loop after intro mismatch\n";
             return 1;
         }
+    }
+
+    // 3c. Generic BGM low-pass + gain envelope (W2): bypass, attack, release.
+    {
+        const std::string altPath = "we_s1_test_alt_bgm.wav";
+        std::vector<int16_t> alt(480);
+        for (size_t i = 0; i < alt.size(); ++i) alt[i] = int16_t((i & 1u) ? 8192 : -8192);
+        if (!write_pcm16_wav(altPath, 48000, 1, alt)) {
+            std::cerr << "failed to write alternating bgm wav\n";
+            return 1;
+        }
+        desktop::AudioPlayer fp;
+        if (!fp.init(true) || !fp.load_bgm_wav(altPath)) {
+            std::cerr << "filter player setup failed\n";
+            return 1;
+        }
+        fp.set_volumes(1.0f, 1.0f, 0.5f); // effective amplitude 0.25
+        fp.set_bgm_playing(true, true);
+        float plain[16]{};
+        if (fp.render_mix_samples(plain, 16) != 16 || !near(std::fabs(plain[0]), std::tanh(0.125f), 0.02f)) {
+            std::cerr << "neutral filter bypass mismatch: plain0=" << plain[0] << " expected=" << std::tanh(0.125f) << "\n";
+            return 1;
+        }
+        // Attack 20ms: cutoff ramps 24000 -> 200Hz, gain 1.0 -> 0.5.
+        fp.set_bgm_filter(200.0f, 0.5f, 20, 80);
+        if (!fp.bgm_filter_active()) {
+            std::cerr << "filter did not report active\n";
+            return 1;
+        }
+        float quiet[2400]{};
+        if (fp.render_mix_samples(quiet, 2400) != 2400) {
+            std::cerr << "filtered render returned 0\n";
+            return 1;
+        }
+        if (!near(fp.bgm_filter_cutoff_hz(), 200.0f, 1.0f) || !near(fp.bgm_filter_gain(), 0.5f, 0.01f)) {
+            std::cerr << "filter envelope did not reach target: hz=" << fp.bgm_filter_cutoff_hz()
+                      << " gain=" << fp.bgm_filter_gain() << "\n";
+            return 1;
+        }
+        // The alternating square wave is strongly attenuated by a 200 Hz one-pole.
+        float tailPeak = 0.0f;
+        for (size_t i = 1600; i < 2400; ++i) tailPeak = std::max(tailPeak, std::fabs(quiet[i]));
+        if (tailPeak >= 0.12f) {
+            std::cerr << "low-pass did not attenuate high-frequency BGM: peak=" << tailPeak << "\n";
+            return 1;
+        }
+        // Release 80ms back to neutral: exact bypass restored.
+        fp.set_bgm_filter(24000.0f, 1.0f, 20, 80);
+        float back[4800]{};
+        if (fp.render_mix_samples(back, 4800) != 4800 ||
+            !near(fp.bgm_filter_cutoff_hz(), 24000.0f, 1.0f) || !near(fp.bgm_filter_gain(), 1.0f, 0.001f) ||
+            fp.bgm_filter_active()) {
+            std::cerr << "filter release did not restore neutral\n";
+            return 1;
+        }
+        std::remove(altPath.c_str());
     }
 
     // 4. Test concurrent SFX + BGM mixing, volume clamping, and rollback dedup.

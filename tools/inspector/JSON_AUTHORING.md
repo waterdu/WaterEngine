@@ -63,3 +63,11 @@ Standalone verification: configure the Inspector build with
 `inspector.json_document`. It covers browsing a document with decimal values,
 reference type checks, stage/undo, ordering, default insertion, concurrent
 source-change refusal, and preserving untouched fields.
+
+## Runtime semantics
+
+A reference is exactly a one-key object `{"$ref":"relative/child.json"}`. The containing file's directory is the base. Parent traversal within the project is supported; an escape, drive/UNC path, URL, fragment, reparse/symlink escape, missing file, invalid JSON or a cycle fails. A target with exactly `$type`, `$id`, and `data` unwraps to its payload. A business object with other keys is not a reference even if it has a field named `$ref`.
+
+The Runner expands configuration JSON, including the manifest, presentation, level, match catalog and recipe data, and input JSON. Lua `engine.read_json_table` also expands them; `engine.read_json` deliberately still returns raw bytes. The parser accepts the existing strict integer JSON type set; 32 reference levels, 256 reads, 4 MiB per referenced file, 16 MiB aggregate and 250,000 nodes are hard limits. Individual Runner readers keep their existing, tighter byte caps.
+
+A runnable manifest/Lua example, including cyclic and out-of-project negative cases, is in [runner.json_refs](../../tests/game_runner.cmake). Model transaction, undo, image and type tests use `inspector.json_document`. See [Public API](../../docs/PUBLIC_API.md) for the version/diagnostic boundary.

@@ -186,8 +186,7 @@ std::optional<we_match_presentation_v2> NativeMatch::presentation() const noexce
         out.action_slot[0] > 65535 || out.action_slot[1] > 65535) return {};
     for (uint32_t i=0;i<out.event_count;++i) {
         const auto& e=out.events[i];
-        if (!(e.id_hi || e.id_lo) || e.tick > out.confirmed_tick || e.kind < WE_PRESENT_EVENT_HIT ||
-            e.kind > WE_PRESENT_EVENT_GRAZE || e.source>2 || e.target>2 || e.action_slot>65535 ||
+        if (!(e.id_hi || e.id_lo) || e.tick > out.confirmed_tick || e.kind < WE_PRESENT_EVENT_HIT || e.kind > WE_PRESENT_EVENT_MAX || e.source>2 || e.target>2 || e.action_slot>65535 ||
             (e.flags & ~WE_PRESENT_EVENT_HAS_POSITION)) return {};
     }
     return out;

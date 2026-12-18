@@ -60,11 +60,31 @@ struct AnimationPlayback {
     bool loop = false;
     bool operator==(const AnimationPlayback&) const = default;
 };
+struct EffectLayer {
+    std::string effect;
+    int delay_ticks = 0;
+    int scale_percent = 100;
+    int opacity_percent = 100;
+    std::array<int,3> offset_cm{};
+    int yaw_degrees = 0;
+};
 struct EffectDefinition {
-    enum class Shape { spark, ring, slash };
+    enum class Shape { spark, ring, slash, slash_triple, impact_burst, spark_spray, sprite };
     Shape shape = Shape::spark;
-    uint32_t rgb = 0xffffff;
+    uint32_t rgb = 0xffffff, rgb_end = 0xffffff;
     int size_cm = 100, life_ticks = 15, rise_cm = 45;
+    // Generic textured-sprite layer (W4). Horizontal strip of `frames` cells.
+    std::filesystem::path texture;       // resolved asset path (PNG), empty for legacy shapes
+    int frames = 1;            // 1..8
+    int frame_ticks = 0;       // 0 = spread life_ticks evenly over frames
+    float scale_start = 1.0f, scale_end = 1.0f;
+    float alpha_start = 1.0f, alpha_end = 0.0f;
+    bool additive = true;
+    // W4 v2: multi-stop curves (percents across lifetime), optional velocity/stretch.
+    std::vector<int> scale_curve, alpha_curve;
+    std::array<int,3> velocity_cm{}; // cm per second
+    bool stretch = false;
+    std::vector<EffectLayer> layers; // up to 5, references other registered effects
 };
 struct SocketAttachmentLocal {
     std::array<float,3> translation{},scale{1,1,1};
@@ -91,6 +111,19 @@ struct CombatFeedback {
     int gain_percent=80;
     std::string socket;
     bool source_socket=false;
+    // Migrated from Unity HitFeedbackProfile. Millisecond fields are authored
+    // wall-clock durations consumed by the Lua presentation layer.
+    int shake_amplitude_milli=350;   // 0..2000 (1.15 => 1150)
+    int shake_duration_ms=120;       // 0..800
+    uint32_t flash_rgb=0xffffff;
+    int flash_alpha_percent=14;      // 0..100
+    int flash_duration_ms=80;        // 0..800
+    int chromatic_shift_percent=55;  // 0..100 (overlay-composited)
+    int lens_distortion_percent=-22; // -100..100 (overlay-composited)
+    int post_duration_ms=120;        // 0..800
+    int hit_stop_extra_frames=0;     // 0..12
+    int impact_particle_speed_percent=12; // 10..300
+    int impact_slow_ms=80;           // 0..800
 };
 using SkillFeedback = std::array<std::optional<CombatFeedback>,WE_PRESENT_EVENT_GRAZE+1>;
 // Pure presentation from the same live action clock as the animated clip.
@@ -101,6 +134,7 @@ struct ActionEffectCue {
     std::array<float,4> rotation{0,0,0,1}; // local XYZW
     int sweep_degrees=0;
     int scale_percent=100;
+    std::optional<int> opacity_percent; // absent preserves renderer defaults
 };
 struct ProjectileVisual {
     uint16_t texture=0, atlas_width=0;
@@ -108,9 +142,19 @@ struct ProjectileVisual {
     int frames=1, ticks_per_frame=3, roll_per_second=0;
     bool align_velocity=false;
 };
+struct SpringBoneVisual {
+    std::string root;
+    std::vector<std::string> bones;
+    int stiffness_percent=25;  // 0..100
+    int drag_percent=15;       // 0..100
+    int gravity_percent=100;   // 0..200
+    int radius_cm=2;           // 0..50
+    int max_angle_degrees=0;   // 0=unlimited, else 1..180
+};
 struct CharacterVisual : ModelDefinition {
     std::optional<AttachmentDefinition> attachment;
     std::array<std::string, WE_POSE_COUNT> animations;
+    std::vector<SpringBoneVisual> spring_bones;
     std::array<std::optional<AnimationPlayback>, WE_POSE_COUNT> animation_playback;
     std::optional<int> camera_radius_cm;
     std::optional<CharacterPreview> preview;

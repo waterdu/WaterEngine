@@ -64,12 +64,14 @@ inline filament::Texture* load_radiance(filament::Engine& engine,const std::file
                                         bool reflections) {
     using namespace waterengine::runner;
     using filament::Texture;
-    std::ifstream input(path,std::ios::binary);
+    std::ifstream input(path,std::ios::binary|std::ios::ate);
     if (!input) return nullptr;
-    std::string data(radiance_asset_max+1,'\0');
-    input.read(data.data(),static_cast<std::streamsize>(data.size()));
-    if (input.bad()) return nullptr;
-    data.resize(static_cast<std::size_t>(input.gcount()));
+    const auto length=input.tellg();
+    if(length<64 || uint64_t(length)>radiance_asset_max)return nullptr;
+    std::string data(static_cast<std::size_t>(length),'\0');
+    input.seekg(0);
+    if(!input.read(data.data(),static_cast<std::streamsize>(data.size())) || input.peek()!=std::char_traits<char>::eof())
+        return nullptr;
     RadianceLayout layout;
     std::string why;
     if (!parse_radiance_ktx(data,reflections,layout,why)) return nullptr;
@@ -102,7 +104,11 @@ public:
     ~FilamentEnvironment() { (void)apply(nullptr); }
 
     [[nodiscard]] bool apply(const waterengine::runner::SceneEnvironment* e);
+    void weather(int start_cm,const waterengine::runner::SceneWeatherSample& sample) {
+        set_fog(waterengine::runner::SceneDistanceFog{sample.fog_rgb,start_cm,sample.fog_end_cm});
+    }
 private:
+    void set_fog(const std::optional<waterengine::runner::SceneDistanceFog>& fog);
     void discard_sky();
 
     filament::Engine& engine_;
@@ -170,6 +176,10 @@ inline bool FilamentEnvironment::apply(const waterengine::runner::SceneEnvironme
         active_sky_=sky;
         active_sky_asset_=sky_asset;
     }
+    set_fog(fog);
+    return true;
+}
+inline void FilamentEnvironment::set_fog(const std::optional<waterengine::runner::SceneDistanceFog>& fog) {
     if (fog!=active_fog_) {
         filament::View::FogOptions options{};
         if (fog) {
@@ -186,7 +196,5 @@ inline bool FilamentEnvironment::apply(const waterengine::runner::SceneEnvironme
         view_.setFogOptions(options);
         active_fog_=fog;
     }
-    return true;
 }
 } // namespace desktop
-

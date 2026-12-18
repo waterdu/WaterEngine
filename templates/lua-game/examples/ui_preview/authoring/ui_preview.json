@@ -1,0 +1,1 @@
+{"schema":1,"locales":["en"],"pages":[{"id":"settings","label":{"en":"Settings","zh":"设置"},"group":{"en":"Menus","zh":"菜单"},"states":[{"id":"default","label":{"en":"Default","zh":"默认"}},{"id":"confirm","label":{"en":"Confirmation","zh":"确认"}}]}]}

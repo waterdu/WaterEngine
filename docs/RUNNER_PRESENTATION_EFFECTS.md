@@ -2,9 +2,40 @@
 
 ## Pure Lua scene preview (desktop)
 
-Register each reusable effect under `presentation.json.effects`. A project only needs Lua, JSON and its ordinary assets. An effect has `shape` (`spark`, `ring` or `slash`), `rgb` (24-bit integer), `size_cm`, `life_ticks` (60 Hz presentation steps), and `rise_cm`. The asset registration is intentionally a bounded preset, not a general particle-editor schema.
+Register each reusable effect under `presentation.json.effects`. A project only needs Lua, JSON and its ordinary assets. An effect has `shape` (`spark`, `ring`, `slash`, `slash_triple`, `impact_burst`, or `spark_spray`), `rgb` (24-bit integer), `size_cm`, `life_ticks` (60 Hz presentation steps), and `rise_cm`. The asset registration is intentionally a bounded preset, not a general particle-editor schema. `slash_triple` uses one shared mesh of three tapered streaks; its bounded desktop pool has eight slots and is only allocated when the project registers that shape.
 
 Select a registered scene with `engine.set_ui_frame(commands, true, { preview_arena = "stage" })`, then call `engine.spawn_vfx("preview_ring", x, y, z, yaw)` in that update. Position is in meters, yaw in radians. If the preview is changing that update, it loads and clears the old pool **before** accepting the new request. `preview_paused=true` holds particle age and discards new requests until resumed. Changing `preview_epoch` (integer 0..4294967295, default 0) clears particles and resets any director cue without reloading the same level/role GLB. Reissue a fixed camera cue on that update if wanted. A scene or role change, leaving the preview, and rematching also clear the previous presentation. Camera cue time is independent of the particle pause.
+
+For a compact impact flash on desktop, register for example:
+
+~~~json
+{"shape":"impact_burst","rgb":16117409,"size_cm":145,"life_ticks":12,"rise_cm":6}
+~~~
+
+The renderer draws a hot core and three short streaks at the submitted effect
+position, in a separate pool of up to 16 billboards. It carries no range,
+contact, knockback or camera logic. Use a confirmed hit binding for the burst
+and distinct presets for block and graze. Older parsers reject the new shape;
+look for `impact-burst-v1` in `--build-info`. No new Lua signature, texture,
+or Android VFX implementation is required or implied.
+
+For moving fragments instead of a stationary bloom, use the optional
+desktop `spark_spray` shape (`spark-spray-v1` in `--build-info`):
+
+~~~json
+{"shape":"spark_spray","rgb":16756065,"size_cm":205,"life_ticks":16,"rise_cm":3}
+~~~
+
+One compact hot core fades first; seven additive streaks travel outward,
+lift and drop, then disappear within the existing visual lifetime.
+At most two sprays can submit in one frame (16 billboards, including
+cores); a project that does not register this shape keeps its previous pool
+size. `size_cm` scales the spray, not the collision. `rgb` tints the fragments.
+Bind it to confirmed `hit` for real-contact feedback, and use something
+visually distinct for `block`, such as a cool ring. Do not put confirmed hit
+fireworks in a swing's `action_effects`: a swing can miss or be guarded.
+The queue's ordinary validation and diagnostics are unchanged; unsupported
+shape names still fail with the field path. Android rendering is unchanged.
 
 The Lua result is queue admission, not proof of rendering: 128 requests are accepted at most between drains (later requests return false / `vfx_queue_limit`), 32 can be live, and shape-specific Filament limits may be smaller (e.g. 12 rings). Unknown IDs or out-of-range renderer coordinates are not drawn. Use `--desktop-flow-replay ... --capture-replay ...` for submitted-frame `RUNNER_PREVIEW_VFX` and PNG evidence. The log separates requested, accepted, paused discards, invalid/missing, active-budget drops, and actual draw-pool submissions/drops. Headless mode doesn't draw. Android builds can package the same author files, but its current Player has no pure-scene 3D preview or camera/VFX execution bridge; the unsupported requests are drained and a one-time native diagnostic is available. This is not desktop renderer parity.
 
@@ -31,22 +62,23 @@ Use `characters[id].action_effects` in the presentation JSON to play an effect o
 
 ```json
 {
+  "effects": {"arc": {"shape":"slash_triple","rgb":16728160,"size_cm":150,"life_ticks":18}},
   "action_effects": {
     "1": [
       {"effect":"arc","start_tick":12,"offset_cm":[15,140,48],
-       "rotation_ppm":[707107,0,0,707107],"sweep_degrees":-52,"scale_percent":115}
+       "rotation_ppm":[707107,0,0,707107],"sweep_degrees":-52,"scale_percent":115,"opacity_percent":43}
     ]
   }
 }
 ```
 
-* `start_tick` defaults to 0, accepts 0–3600 fixed steps from the start of this action. Visibility is the half-open range `[start_tick, start_tick + life_ticks)`. A cue follows the source actor including elevation and facing. Offset is integer cm, right/up/forward, three components in −500..500, default zero. Rotation is a normalized local XYZW quaternion in millionths, default identity. `sweep_degrees` turns meshes in their local tangent plane as the effect ages (−180..180, default 0); `scale_percent` (10..300, default 100) scales the registered size.
+* `start_tick` defaults to 0, accepts 0–3600 fixed steps from the start of this action. Visibility is the half-open range `[start_tick, start_tick + life_ticks)`. A cue follows the source actor including elevation and facing. Offset is integer cm, right/up/forward, three components in −500..500, default zero. Rotation is a normalized local XYZW quaternion in millionths, default identity. `sweep_degrees` turns meshes in their local tangent plane as the effect ages (−180..180, default 0); `scale_percent` (10..300, default 100) scales the registered size. Optional `opacity_percent` is an integer 0..100 (0 suppresses the decorative draw, not the authoritative edge). Omitted values preserve 16% for authority-aligned actors and 92% otherwise, before age fading.
 * Explicit action cues replace the old contact-window slash for that slot. Confirmed hit/block/graze cues remain separate. Missing authoritative data does not infer a cue from pressed keys. The visible cue is sampled from the current action, not enqueued on every frame. Paused ages hold; interruption, end of the round, menu and rematch drop the old action. Legacy projects without the map keep their prior presentation.
-* Uses the existing desktop render pool. Budget still applies; `RUNNER_ACTION_VFX` identifies an eligible draw, not independently verified pixels. This JSON contract does not add an Android render bridge or import third-party particle assets.
+* Uses the existing desktop render pool. Budget still applies; `RUNNER_ACTION_VFX` identifies an eligible draw, not independently verified pixels. Look for `action-slash-bundle-v1` in `--build-info` before using the new shape or opacity field. New declarations are intentionally rejected by older parsers; existing files keep the prior behavior. This JSON contract does not add an Android render bridge or import third-party particle assets.
 
 ### Optional authority-aligned melee edge
 
-Set `action_effects_authority: true` on a character that already has `action_effects`. When an authored slot is active, the brighter edge uses the recognized provider's actual convex footprint and timing instead of hand-authored scale or rotation. The original authored streak becomes low-opacity anticipation/afterswipe and never represents reach. Set false (default) to keep legacy visual recipes. This is not a change to native hit/damage rules.
+Set `action_effects_authority: true` on a character that already has `action_effects`. When an authored slot is active, the brighter edge uses the recognized provider's actual convex footprint and timing instead of hand-authored scale or rotation. The authored streak defaults to low-opacity anticipation/afterswipe and never represents reach. Explicit opacity changes cosmetic visibility only. Set false (default) to keep legacy visual recipes. This is not a change to native hit/damage rules.
 
 `we_read_match_melee_v1` is an optional read-only match export beside the existing versions, not a Lua pointer or a network message. Same tick and round as `read`; each populated seat supplies local action serial, age, slot and half-open sample interval, world-space prism center/radii in 6000 units/m, established mirrored XYZW Q14 rotation, and 4/6/8/12 sides. Match pose/action identity must agree before drawing a bright edge. The active bit also indicates whether the provider can still sample this attack, not whether the current target was hit. Target hurt shapes, prior contact, invulnerability, defense, and hit confirmation remain native. The shape uses the matching simulation pose without display interpolation. Finishing a round or changing modes clears the snapshot; it is drawn from state rather than enqueued.
 

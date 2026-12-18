@@ -1,3 +1,4 @@
+#include "waterengine/config/json_ref_resolver.hpp"
 #include "waterengine/lua_host.hpp"
 #include "waterengine/config/atomic_save.hpp"
 #include "waterengine/config/strict_json.hpp"
@@ -420,6 +421,96 @@ int LuaHost::l_set_camera_cue(lua_State* L) {
     return 2;
 }
 
+int LuaHost::l_set_camera_overlay(lua_State* L) {
+    auto* host = static_cast<LuaHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    if (!host) return luaL_error(L, "missing host upvalue");
+    if (lua_isnoneornil(L, 1)) {
+        host->camera_overlay_ = {};
+        return request_result(L, nullptr);
+    }
+    const LuaFields fields(L, 1);
+    CameraOverlayCommand o;
+    uint32_t shake_ms = 0, fov_ms = 0;
+    if (!lua_istable(L, 1) ||
+        !fields.only({"shake_intensity", "shake_ms", "fov_delta_deg", "fov_ms", "easing"}) ||
+        !fields.num("shake_intensity", o.shake_intensity, 0, 2, true) ||
+        !fields.num("fov_delta_deg", o.fov_delta_deg, -30, 30, true) ||
+        !fields.uint_field("shake_ms", shake_ms, 0, 5000) ||
+        !fields.uint_field("fov_ms", fov_ms, 0, 5000) ||
+        !fields.choice("easing", o.smoothstep, {{"linear", false}, {"smoothstep", true}})) {
+        host->last_rejected_reason_ = "invalid_camera_overlay";
+        return request_result(L, "invalid_camera_overlay");
+    }
+    o.shake_ms = shake_ms;
+    o.fov_ms = fov_ms;
+    o.active = shake_ms > 0 || fov_ms > 0 || o.shake_intensity > 0 || o.fov_delta_deg != 0;
+    host->camera_overlay_ = o;
+    return request_result(L, nullptr);
+}
+
+int LuaHost::l_set_screen_fx(lua_State* L) {
+    auto* host = static_cast<LuaHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    if (!host) return luaL_error(L, "missing host upvalue");
+    if (lua_isnoneornil(L, 1)) {
+        host->screen_fx_ = {};
+        return request_result(L, nullptr);
+    }
+    const LuaFields fields(L, 1);
+    ScreenFxState s;
+    if (!lua_istable(L, 1) ||
+        !fields.only({"exposure", "contrast", "saturation", "filter_r", "filter_g", "filter_b",
+                      "vignette", "chromatic", "lens_distortion", "grain",
+                      "flash_rgb", "flash_alpha", "weight"}) ||
+        !fields.num("exposure", s.exposure, -4, 4) ||
+        !fields.num("contrast", s.contrast, 0, 4) ||
+        !fields.num("saturation", s.saturation, 0, 4) ||
+        !fields.num("filter_r", s.filter_r, 0, 4) ||
+        !fields.num("filter_g", s.filter_g, 0, 4) ||
+        !fields.num("filter_b", s.filter_b, 0, 4) ||
+        !fields.num("vignette", s.vignette, 0, 1) ||
+        !fields.num("chromatic", s.chromatic, 0, 1) ||
+        !fields.num("lens_distortion", s.lens_distortion, -1, 1) ||
+        !fields.num("grain", s.grain, 0, 1) ||
+        !fields.num("flash_alpha", s.flash_alpha, 0, 1) ||
+        !fields.num("weight", s.weight, 0, 1) ||
+        !fields.uint_field("flash_rgb", s.flash_rgb, 0, 0xffffff)) {
+        host->last_rejected_reason_ = "invalid_screen_fx";
+        return request_result(L, "invalid_screen_fx");
+    }
+    if (!fields.has("weight")) s.weight = 1.0f;
+    s.active = true;
+    host->screen_fx_ = s;
+    return request_result(L, nullptr);
+}
+
+int LuaHost::l_set_audio_filter(lua_State* L) {
+    auto* host = static_cast<LuaHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    if (!host) return luaL_error(L, "missing host upvalue");
+    if (lua_isnoneornil(L, 1)) {
+        host->audio_filter_ = {};
+        return request_result(L, nullptr);
+    }
+    const LuaFields fields(L, 1);
+    AudioFilterCommand f;
+    float gain_percent = 100.0f;
+    uint32_t attack_ms = 0, release_ms = 0;
+    if (!lua_istable(L, 1) ||
+        !fields.only({"lowpass_hz", "gain_percent", "attack_ms", "release_ms"}) ||
+        !fields.num("lowpass_hz", f.lowpass_hz, 20, 24000) ||
+        !fields.num("gain_percent", gain_percent, 0, 100) ||
+        !fields.uint_field("attack_ms", attack_ms, 0, 5000) ||
+        !fields.uint_field("release_ms", release_ms, 0, 5000)) {
+        host->last_rejected_reason_ = "invalid_audio_filter";
+        return request_result(L, "invalid_audio_filter");
+    }
+    f.gain = gain_percent * 0.01f;
+    f.attack_ms = attack_ms;
+    f.release_ms = release_ms;
+    f.active = true;
+    host->audio_filter_ = f;
+    return request_result(L, nullptr);
+}
+
 namespace {
 
 bool is_safe_rel_json_path(std::string_view rel) {
@@ -662,6 +753,7 @@ int request_result(lua_State* L, const char* error = nullptr) {
 }
 
 int LuaHost::l_read_json_table(lua_State* L) {
+    auto* host=static_cast<LuaHost*>(lua_touserdata(L,lua_upvalueindex(1)));
     l_read_json(L);
     if (lua_isnil(L, -2)) return 2;
     size_t size = 0;
@@ -674,6 +766,15 @@ int LuaHost::l_read_json_table(lua_State* L) {
         lua_pushnil(L);
         const auto diagnostic = "invalid_json " + field + ": " + message;
         lua_pushlstring(L, diagnostic.data(), diagnostic.size());
+        return 2;
+    }
+    const auto root=std::filesystem::u8path(host->data_root_);
+    const auto source=std::filesystem::u8path(lua_tostring(L,1));
+    if(!config::resolve_json_refs(root,source,v,message) || (!v.is_array() && !v.is_object())) {
+        lua_pop(L,2);
+        lua_pushnil(L);
+        const auto diagnostic="invalid_json_ref: "+(message.empty()?std::string("expected a table"):message);
+        lua_pushlstring(L,diagnostic.data(),diagnostic.size());
         return 2;
     }
     lua_pop(L, 2);
@@ -719,6 +820,11 @@ int LuaHost::l_set_menu_state(lua_State* L) {
 
 int LuaHost::l_material_fabric_version(lua_State* L) {
     lua_pushinteger(L, 1);
+    return 1;
+}
+
+int LuaHost::l_scene_models_version(lua_State* L) {
+    lua_pushinteger(L,1);
     return 1;
 }
 
@@ -883,6 +989,43 @@ int LuaHost::l_set_ui_frame(lua_State* L) {
         if (!str(3, "locale", result.locale, 35, true) ||
             (opt.has("locale") && !is_ui_locale(result.locale))) {
             return request_result(L, "invalid_ui_locale");
+        }
+        if (opt.has("scene_models")) {
+            const auto parse_models=[&](int table) {
+                if (!lua_istable(L,table) || result.preview_fighter || result.preview_arena.empty()) return false;
+                const auto count=lua_rawlen(L,table);
+                if (count>16) return false;
+                lua_pushnil(L);
+                while (lua_next(L,table)!=0) {
+                    lua_pop(L,1);
+                    if (!lua_isinteger(L,-1) || lua_tointeger(L,-1)<1 ||
+                            lua_tointeger(L,-1)>lua_Integer(count)) {
+                        lua_pop(L,1); return false;
+                    }
+                }
+                result.scene_models.reserve(count);
+                for (size_t i=1;i<=count;++i) {
+                    lua_rawgeti(L,table,lua_Integer(i));
+                    if (!lua_istable(L,-1)) { lua_pop(L,1); return false; }
+                    const LuaFields f(L,-1);
+                    SceneModelCue q;
+                    const bool ok=f.only({"id","model","x","y","z","yaw_deg","scale","clip","tick","loop","pbr"}) &&
+                        f.uint_field("id",q.id,1,65535,false) && f.uint_field("model",q.model,1,65535,false) &&
+                        f.num("x",q.x,-200,200,false) && f.num("y",q.y,-80,100,false) && f.num("z",q.z,-200,200,false) &&
+                        f.num("yaw_deg",q.yaw_deg,-360,360) && f.num("scale",q.scale,.05,8) &&
+                        f.uint_field("tick",q.tick,0,216000) && str(-1,"clip",q.clip,96,true) &&
+                        f.flag("loop",q.loop) && f.flag("pbr",q.pbr);
+                    lua_pop(L,1);
+                    if (!ok || std::any_of(result.scene_models.begin(),result.scene_models.end(),
+                                [&](const auto& prior){return prior.id==q.id;})) return false;
+                    result.scene_models.push_back(std::move(q));
+                }
+                return true;
+            };
+            opt.push("scene_models");
+            const bool ok=parse_models(lua_absindex(L,-1));
+            lua_pop(L,1);
+            if (!ok) return request_result(L,"invalid_scene_models");
         }
         if (opt.has("material_fabric")) {
             opt.push("material_fabric");
@@ -1448,6 +1591,26 @@ CallResult LuaHost::eval_hud(const config::SimSummary& summary,
     return {true, std::nullopt, ""};
 }
 
+unsigned LuaHost::author_ui_touch_mode() const {
+    if (!L_) return 0u;
+    lua_getglobal(L_, "__we_author_ui_touch_mode");
+    const auto value=lua_isinteger(L_,-1)?lua_tointeger(L_,-1):0;
+    lua_pop(L_,1);
+    return value>=1 && value<=3 ? static_cast<unsigned>(value) : 0u;
+}
+
+std::string LuaHost::author_ui_label() const {
+    if (!L_) return {};
+    lua_getglobal(L_, "__we_ui_preview_label");
+    size_t size{};
+    const auto* data=lua_type(L_,-1)==LUA_TSTRING?lua_tolstring(L_,-1,&size):nullptr;
+    std::string tag;
+    if (data && size<=170) tag.assign(data,size);
+    lua_pop(L_,1);
+    for (char& c:tag) if (static_cast<unsigned char>(c)<32 || c==127) c=' ';
+    return tag;
+}
+
 CallResult LuaHost::eval_runner_update(const RunnerState& state, const RunnerInput& input) {
     if (!L_) return {false, std::nullopt, "lua_state_not_initialized"};
     lua_pushcfunction(L_, &LuaHost::traceback_handler);
@@ -1507,11 +1670,13 @@ CallResult LuaHost::eval_runner_update(const RunnerState& state, const RunnerInp
     combo("p1_received",state.received[0]); combo("p2_received",state.received[1]);
     const auto action = [&](const char* name, const std::optional<RunnerAction>& value) {
         if (!value) return;
-        lua_createtable(L_, 0, 5);
+        lua_createtable(L_, 0, 7);
         str("pose", value->pose);
         num("serial", value->serial);
         num("action_tick", value->action_tick);
         flag("contact", value->contact);
+        flag("dodge", value->dodge);
+        flag("perfect_dodge", value->perfect_dodge);
         if (value->chain_stage) num("chain_stage", *value->chain_stage);
         if (value->skill_slot && *value->skill_slot != 0) num("skill_slot", *value->skill_slot);
         lua_setfield(L_, -2, name);

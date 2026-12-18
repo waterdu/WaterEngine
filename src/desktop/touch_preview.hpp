@@ -7,6 +7,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace waterengine::runner::touch_preview {
@@ -19,9 +21,12 @@ inline unsigned navigation(Action a) noexcept {
     return a>=Action::up && a<=Action::restart ? 1u<<(unsigned(a)-unsigned(Action::up)) : 0;
 }
 enum class Mode { menu, versus, practice, online, paused, result, count };
-struct Pad { Action action{}; int x{},y{},radius{}; };
+enum class Anchor { relative, bottom_left, bottom_right };
+struct Pad { Action action{}; int x{},y{},radius{}; Anchor anchor{}; std::string icon; };
+struct Floating { int width{},height{}; bool eight_way{}; };
 struct Layout {
     int dead=160,gutter=18;
+    std::optional<Floating> floating;
     std::array<std::vector<Pad>,unsigned(Mode::count)> by_mode;
 };
 inline Layout parse(std::string_view text) {
@@ -59,6 +64,12 @@ inline Layout parse(std::string_view text) {
     Layout l;
     if(root.contains("dead_zone_permille")) l.dead=number(root,"dead_zone_permille",0,600);
     if(root.contains("gutter_permille")) l.gutter=number(root,"gutter_permille",0,100);
+    if(root.contains("floating_move")) {
+        const auto& f=object(root,"floating_move");
+        const auto& eight=field(f,"eight_way");
+        if(!eight.is_bool()) bad("floating_move.eight_way: expected boolean");
+        l.floating=Floating{number(f,"width",100,1000),number(f,"height",100,1000),eight.as_bool()};
+    }
     const auto& modes=object(root,"modes");const auto& layouts=object(root,"layouts");const auto& groups=object(root,"groups");
     constexpr std::array mode_names={"menu","versus","practice","online","paused","result"};
     for(size_t i=0;i<mode_names.size();++i) {
@@ -72,7 +83,24 @@ inline Layout parse(std::string_view text) {
                 if(it==names.end()) bad("action: unsupported "+a);
                 const auto act=Action(it-names.begin());
                 if(std::any_of(out.begin(),out.end(),[&](auto p){return p.action==act;})) bad("action: duplicate "+a);
-                out.push_back({act,number(p,"x",0,1000),number(p,"y",0,1000),number(p,"radius",25,200)});
+                Pad pad{act,number(p,"x",0,1000),number(p,"y",0,1000),number(p,"radius",25,200)};
+                if(p.contains("anchor")){
+                    const auto& name=word(p,"anchor");
+                    if(name=="bottom_left")pad.anchor=Anchor::bottom_left;
+                    else if(name=="bottom_right")pad.anchor=Anchor::bottom_right;
+                    else bad("anchor: expected bottom_left or bottom_right");
+                }
+                if(p.contains("icon")){
+                    pad.icon=word(p,"icon");
+                    bool end=false;
+                    for(char c:pad.icon){
+                        if(c=='/' && end){end=false;continue;}
+                        if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'){end=true;continue;}
+                        bad("icon: expected a registered image ID, not a path");
+                    }
+                    if(!end)bad("icon: empty image segment");
+                }
+                out.push_back(std::move(pad));
             }
         }
     }
@@ -80,7 +108,11 @@ inline Layout parse(std::string_view text) {
 }
 struct Point { float x{},y{}; };
 struct Insets { int left{},top{},right{},bottom{}; bool operator==(const Insets&) const = default; };
-struct Disc { Action action{}; Point center{}; float radius{}; };
+struct Disc { Action action{}; Point center{}; float radius{}; std::string_view icon; };
+struct Box {
+    Point min{},max{};
+    bool contains(Point p) const noexcept { return p.x>=min.x && p.x<max.x && p.y>=min.y && p.y<max.y; }
+};
 struct Sample {
     int x{},z{};
     unsigned held{},pressed{},released{},nav{};
@@ -88,11 +120,12 @@ struct Sample {
 };
 class Controller {
     struct Pointer { int64_t id{}; int disc=-2; Point last{}; };
-    static constexpr int free_touch=-1, empty=-2;
+    static constexpr int free_touch=-1, empty=-2, consumed_touch=-3;
     std::array<Pointer,8> fingers_{};
     std::vector<Disc> pads_;
     Sample s_{};
-    Point stick_{};
+    Point stick_{},origin_{};
+    Box safe_box_{},move_box_{};
     const Layout& layout_;
     Mode mode_=Mode::count;
     int w_{},h_{};
@@ -118,9 +151,12 @@ class Controller {
     int nearest(Point p) const noexcept {
         int idx=free_touch; float best=2.f;
         for(size_t i=0;i<pads_.size();++i) {
+            if(layout_.floating && pads_[i].action==Action::move)continue;
             const auto d=distance(p,pads_[i].center)/pads_[i].radius;
             if(d<=1.f && d<best){idx=int(i);best=d;}
         }
+        if(idx>=0 || !layout_.floating || !move_box_.contains(p))return idx;
+        for(size_t i=0;i<pads_.size();++i)if(pads_[i].action==Action::move)return int(i);
         return idx;
     }
     void update_buttons() noexcept {
@@ -129,28 +165,46 @@ class Controller {
         s_.pressed|=next&~s_.held;s_.released|=s_.held&~next;s_.held=next;
     }
     void axis(const Disc& d,Point p) noexcept {
-        const float x=p.x-d.center.x,z=p.y-d.center.y,mag=std::hypot(x,z),
+        const auto origin=layout_.floating?origin_:d.center;
+        const float x=p.x-origin.x,z=p.y-origin.y,mag=std::hypot(x,z),
                     dead=d.radius*layout_.dead*.001f;
         const auto k=mag>dead?std::min(1.f,(mag-dead)/(d.radius-dead))/mag:0.f;
         const auto n=mag>d.radius?d.radius/mag:1.f;
         stick_={x*n,z*n};
-        s_.x=int(std::lround(x*k*127.f));s_.z=int(std::lround(z*k*127.f));
+        if(layout_.floating && layout_.floating->eight_way && k>0.f){
+            constexpr float eighth_turn=.7853981633974483f;
+            const auto octant=unsigned(int(std::nearbyint(std::atan2(z,x)/eighth_turn))+8)&7u;
+            constexpr int vx[]{127,90,0,-90,-127,-90,0,90},vz[]{0,90,127,90,0,-90,-127,-90};
+            s_.x=vx[octant];s_.z=vz[octant];
+        }else{s_.x=int(std::lround(x*k*127.f));s_.z=int(std::lround(z*k*127.f));}
     }
 public:
     explicit Controller(const Layout& l) : layout_(l) {pads_.reserve(24);}
-    void clear() noexcept {fingers_={};s_={};stick_={};}
+    void clear() noexcept {fingers_={};s_={};stick_={};origin_={};}
     void place(Mode mode,int w,int h,Insets safe) {
         if(mode==mode_ && w==w_ && h==h_ && safe==safe_) return;
-        mode_=mode; w_=w; h_=h; safe_=safe; clear();pads_.clear();
+        mode_=mode; w_=w; h_=h; safe_=safe; clear();pads_.clear();safe_box_={};move_box_={};
         if(mode_==Mode::count || w<h || w<2 || h<2)return;
         const float iw=float(std::max(1,w-safe.left-safe.right)),ih=float(std::max(1,h-safe.top-safe.bottom));
         if(iw<16.f || ih<16.f)return;
         const float small=std::min(iw,ih), trim=small*layout_.gutter*.001f;
+        const Box safe_box{{float(safe.left),float(safe.top)},{float(w-safe.right),float(h-safe.bottom)}};
+        safe_box_=safe_box;
+        if(layout_.floating)move_box_={{safe_box.min.x,safe_box.max.y-small*layout_.floating->height*.001f},
+                                      {safe_box.min.x+small*layout_.floating->width*.001f,safe_box.max.y}};
+        const Box inset{{safe_box.min.x+trim,safe_box.min.y+trim},{safe_box.max.x-trim,safe_box.max.y-trim}};
         for(const auto& p:layout_.by_mode[unsigned(mode)]) {
-            const float r=std::max(3.f,small*p.radius*.001f),
-                x=std::clamp(safe.left+trim+(iw-2.f*trim)*p.x*.001f,safe.left+trim+r,w-safe.right-trim-r),
-                y=std::clamp(safe.top+trim+(ih-2.f*trim)*p.y*.001f,safe.top+trim+r,h-safe.bottom-trim-r);
-            pads_.push_back({p.action,{x,y},r});
+            const float r=std::max(3.f,small*p.radius*.001f);
+            if(inset.max.x-inset.min.x<2*r || inset.max.y-inset.min.y<2*r)continue;
+            float x{},y{};
+            if(p.anchor==Anchor::relative){
+                x=inset.min.x+(iw-2.f*trim)*p.x*.001f;y=inset.min.y+(ih-2.f*trim)*p.y*.001f;
+            }else{
+                x=p.anchor==Anchor::bottom_left?safe_box.min.x+small*p.x*.001f:safe_box.max.x-small*p.x*.001f;
+                y=safe_box.max.y-small*p.y*.001f;
+            }
+            pads_.push_back({p.action,{std::clamp(x,inset.min.x+r,inset.max.x-r),
+                                     std::clamp(y,inset.min.y+r,inset.max.y-r)},r,p.icon});
         }
     }
     bool owns(int64_t id) noexcept {return find(id)!=nullptr;}
@@ -159,16 +213,16 @@ public:
     }
     bool down(int64_t id, Point p,bool empty_can_look) noexcept {
         if(!valid(p) || find(id))return false;
-        const int idx=nearest(p);
-        if(idx<0 && !empty_can_look)return false;
+        int idx=nearest(p);
+        if(idx<0 && (!empty_can_look || !safe_box_.contains(p)))return false;
         if(idx>=0 && pads_[size_t(idx)].action==Action::move)
-            for(const auto& f:fingers_)if(f.disc==idx)return false;
+            for(const auto& f:fingers_)if(f.disc==idx){if(!layout_.floating)return false;idx=consumed_touch;break;}
         for(auto& f:fingers_) if(f.disc==empty){
             f={id,idx,p};
             if(idx>=0) {
                 const auto& d=pads_[size_t(idx)];
                 s_.nav|=navigation(d.action);
-                if(d.action==Action::move)axis(d,p);
+                if(d.action==Action::move){origin_=p;axis(d,p);}
             }
             update_buttons();
             return true;
@@ -183,7 +237,7 @@ public:
             const auto& d=pads_[size_t(f->disc)];
             if(d.action==Action::move)axis(d,p);
         } else if(before>=4.f) s_.notches+=pinch(before,separation());
-        else {
+        else if(f->disc==free_touch) {
             size_t free=0;for(const auto& one:fingers_) if(one.disc==free_touch)++free;
             if(free==1){s_.dx+=std::clamp(p.x-last.x,-400.f,400.f);s_.dy+=std::clamp(p.y-last.y,-400.f,400.f);}
         }
@@ -205,6 +259,9 @@ public:
     }
     const auto& pads() const noexcept {return pads_;}
     Point stick() const noexcept {return stick_;}
+    Point center(size_t i) const noexcept {
+        return layout_.floating && pads_[i].action==Action::move && active(i)?origin_:pads_[i].center;
+    }
     bool active(size_t i) const noexcept {
         for(const auto& f:fingers_) if(f.disc==int(i))return true;
         return false;

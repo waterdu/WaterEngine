@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "locales": ["en"],
+  "pages": [
+    {
+      "id": "calibration",
+      "group": {"en": "Studio", "zh": "工作室"},
+      "label": {"en": "3D Studio Calibration", "zh": "3D 工作室校准"},
+      "states": [
+        {"id": "default", "label": {"en": "Ceramic Samples", "zh": "陶瓷样本"}},
+        {"id": "copper", "label": {"en": "Copper Model", "zh": "铜材质模型"}},
+        {"id": "detail", "label": {"en": "Close Inspection", "zh": "近景查看"}},
+        {"id": "orbit", "label": {"en": "Orbit Camera", "zh": "环绕镜头"}}
+      ]
+    }
+  ]
+}

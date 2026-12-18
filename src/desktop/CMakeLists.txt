@@ -95,7 +95,7 @@ if(TARGET waterengine_runner)
         set_source_files_properties("${we_runner_icon_rc}" PROPERTIES OBJECT_DEPENDS "${we_runner_icon_asset}")
         target_sources(waterengine_runner PRIVATE "${we_runner_icon_rc}")
     endif()
-    target_sources(waterengine_runner PRIVATE runner_desktop.cpp hud_overlay.cpp filament_kit.cpp filament_vfx.cpp audio_player.cpp
+    target_sources(waterengine_runner PRIVATE runner_desktop.cpp hud_overlay.cpp filament_kit.cpp filament_vfx.cpp filament_spring_bone.cpp audio_player.cpp
         "${output}/hud_overlay.filamat" "${output}/arena_floor.filamat")
     target_compile_definitions(waterengine_runner PRIVATE WATERENGINE_RUNNER_DESKTOP=1 NOMINMAX SDL_MAIN_HANDLED)
     target_compile_options(waterengine_runner PRIVATE /utf-8)
@@ -135,6 +135,12 @@ if(TARGET waterengine_runner)
         "-DTEMPLATE_DIR=${WATERENGINE_ROOT}/templates/scene-radiance"
         "-DWORK=${PROJECT_BINARY_DIR}/radiance-contract"
         -P "${WATERENGINE_ROOT}/tests/scene_radiance.cmake")
+        add_test(NAME runner.studio_render_profile COMMAND "${CMAKE_COMMAND}"
+            "-DRUNNER=$<TARGET_FILE:waterengine_runner>"
+            "-DTEMPLATE_DIR=${WATERENGINE_ROOT}/templates/studio-3d"
+            "-DWORK=${PROJECT_BINARY_DIR}/studio-profile-contract"
+            -P "${WATERENGINE_ROOT}/tests/studio_render_profile.cmake")
+        set_tests_properties(runner.studio_render_profile PROPERTIES TIMEOUT 100)
     add_test(NAME runner.desktop COMMAND waterengine_runner
             --game "${WATERENGINE_ROOT}/templates/lua-game" --desktop-smoke)
         set_tests_properties(runner.desktop PROPERTIES

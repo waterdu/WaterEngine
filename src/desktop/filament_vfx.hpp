@@ -32,6 +32,7 @@ struct FilamentVfxPoolConfig {
     size_t octahedron_capacity = 48;
     size_t disc_capacity = 16;
     size_t prism_capacity = 0; // optional per prism topology
+    size_t slash_triple_capacity = 0;
 };
 
 struct FilamentVfxStats {
@@ -96,7 +97,7 @@ private:
         size_t used = 0;
     };
 
-    bool build_shared_geometries(bool prisms);
+    bool build_shared_geometries(bool prisms, bool slash_triple);
     bool allocate_subpool(SubPool& pool, const SharedGeometry& geom, size_t capacity);
     void apply_material_params(PoolSlot& slot, const waterengine::vfx::VfxDrawItem& item) noexcept;
     void destroy_subpool(SubPool& pool) noexcept;
@@ -113,6 +114,7 @@ private:
     SharedGeometry geom_ribbon_{};
     SharedGeometry geom_ring_{};
     SharedGeometry geom_crescent_{};
+    SharedGeometry geom_slash_triple_{};
     SharedGeometry geom_octa_{};
     SharedGeometry geom_disc_{};
     std::array<SharedGeometry,4> geom_prisms_{};
@@ -123,6 +125,7 @@ private:
     SubPool pool_quad_{};
     SubPool pool_ring_{};
     SubPool pool_crescent_{};
+    SubPool pool_slash_triple_{};
     SubPool pool_octa_{};
     SubPool pool_disc_{};
     std::array<SubPool,4> pool_prisms_{};

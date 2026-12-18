@@ -1,5 +1,5 @@
 ---@meta
--- AUTO-GENERATED from src/script/api_manifest.json (sha256=c33e5cc7f4c6e1cd8c1c018bf3ab5915d868d4bbe8710e86c964fc468cfca4f2). Do not edit manually.
+-- AUTO-GENERATED from src/script/api_manifest.json (sha256=35dbc18be7b7867189ef269feba30d885e53e2e521c9b65e41f84ca4df4d3da3). Do not edit manually.
 
 ---@class UiPoint (exact)
 ---@field x number
@@ -122,12 +122,26 @@
 ---@field max_height integer
 ---@field error string?
 
+---@class SceneModelCue (exact)
+---@field id integer
+---@field model integer
+---@field x number
+---@field y number
+---@field z number
+---@field yaw_deg number?
+---@field scale number?
+---@field clip string?
+---@field tick integer?
+---@field loop boolean?
+---@field pbr boolean?
+
 ---@class UiFrameOptions (exact)
 ---@field preview_fighter integer?
 ---@field preview_pointer PreviewPointerRegion?
 ---@field preview_rotation PreviewRotation?
 ---@field material_fabric MaterialFabric[]?
 ---@field preview_arena string?
+---@field scene_models SceneModelCue[]?
 ---@field preview_epoch integer?
 ---@field preview_paused boolean?
 ---@field preview_deferred boolean?
@@ -146,6 +160,34 @@
 ---@field duration_ticks integer?
 ---@field hold_ticks integer?
 ---@field easing ("linear"|"smoothstep")?
+
+---@class CameraOverlayOptions (exact)
+---@field shake_intensity number?
+---@field shake_ms integer?
+---@field fov_delta_deg number?
+---@field fov_ms integer?
+---@field easing ("linear"|"smoothstep")?
+
+---@class ScreenFxOptions (exact)
+---@field exposure number?
+---@field contrast number?
+---@field saturation number?
+---@field filter_r number?
+---@field filter_g number?
+---@field filter_b number?
+---@field vignette number?
+---@field chromatic number?
+---@field lens_distortion number?
+---@field grain number?
+---@field flash_rgb integer?
+---@field flash_alpha number?
+---@field weight number?
+
+---@class AudioFilterOptions (exact)
+---@field lowpass_hz number?
+---@field gain_percent number?
+---@field attack_ms integer?
+---@field release_ms integer?
 
 ---@class AnimCueOptions (exact)
 ---@field start number?
@@ -170,6 +212,8 @@
 ---@field serial integer
 ---@field action_tick integer
 ---@field contact boolean
+---@field dodge boolean
+---@field perfect_dodge boolean
 
 ---@class RunnerHudPoint (exact)
 ---@field x number
@@ -228,6 +272,12 @@
 ---@field y integer?
 ---@field locomotion integer?
 ---@field grounded boolean?
+
+---@class AuthorUiInput (exact)
+---@field first integer?
+---@field failed integer?
+---@field window DesktopWindowState?
+---@field touch boolean
 
 ---@class RunnerInput (exact)
 ---@field touch_preview boolean?
@@ -306,6 +356,21 @@ function engine.play_audio_cue(cue_id, volume) end
 ---@return string? err
 function engine.set_camera_cue(shake_intensity, fov_delta_deg, duration_ms, options) end
 
+---@param options CameraOverlayOptions?
+---@return boolean ok
+---@return string? err
+function engine.set_camera_overlay(options) end
+
+---@param options ScreenFxOptions?
+---@return boolean ok
+---@return string? err
+function engine.set_screen_fx(options) end
+
+---@param options AudioFilterOptions?
+---@return boolean ok
+---@return string? err
+function engine.set_audio_filter(options) end
+
 ---@param vfx_id string
 ---@param x number
 ---@param y number
@@ -356,6 +421,9 @@ function engine.set_menu_state(title, subtitle, rows, selected, footer, show_hud
 
 ---@return integer version
 function engine.material_fabric_version() end
+
+---@return integer version
+function engine.scene_models_version() end
 
 ---@return integer version
 function engine.preview_stream_version() end

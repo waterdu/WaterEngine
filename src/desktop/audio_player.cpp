@@ -221,6 +221,29 @@ void AudioPlayer::set_bgm_playing(bool playing, bool restart) {
     }
 }
 
+void AudioPlayer::set_bgm_filter(float lowpass_hz, float gain, int attack_ms, int release_ms) {
+    if (!std::isfinite(lowpass_hz) || !std::isfinite(gain)) return;
+    const float cutoff = std::clamp(lowpass_hz, 20.0f, 24000.0f);
+    const float g = std::clamp(gain, 0.0f, 1.0f);
+    if (std::abs(cutoff - targetCutoffHz_) < 0.5f && std::abs(g - targetFilterGain_) < 1e-4f) return;
+    const bool movingAway = cutoff < targetCutoffHz_ || g < targetFilterGain_;
+    const int ms = std::clamp(movingAway ? attack_ms : release_ms, 0, 5000);
+    targetCutoffHz_ = cutoff;
+    targetFilterGain_ = g;
+    const size_t n = size_t(ms) * size_t(kSampleRate) / 1000u;
+    if (n == 0) {
+        currentCutoffHz_ = targetCutoffHz_;
+        currentFilterGain_ = targetFilterGain_;
+        cutoffStep_ = filterGainStep_ = 0.0f;
+        filterRampRemaining_ = 0;
+        return;
+    }
+    cutoffStep_ = (targetCutoffHz_ - currentCutoffHz_) / float(n);
+    filterGainStep_ = (targetFilterGain_ - currentFilterGain_) / float(n);
+    filterRampRemaining_ = n;
+    if (targetCutoffHz_ >= 23999.0f && std::abs(targetFilterGain_ - 1.0f) < 1e-4f) lowpassState_ = 0.0f;
+}
+
 void AudioPlayer::set_volumes(float master, float sfx, float bgm) {
     if (std::isfinite(master)) masterVolume_ = std::clamp(master, 0.0f, 1.0f);
     if (std::isfinite(sfx))    sfxVolume_    = std::clamp(sfx, 0.0f, 1.0f);
@@ -320,13 +343,32 @@ size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
     bool anySample = false;
 
     const float bgmGain = masterVolume_ * bgmVolume_;
+    const auto bgm_filter_sample = [&](float sample) {
+        if (filterRampRemaining_ > 0) {
+            currentCutoffHz_ = std::clamp(currentCutoffHz_ + cutoffStep_, 20.0f, 24000.0f);
+            currentFilterGain_ = std::clamp(currentFilterGain_ + filterGainStep_, 0.0f, 1.0f);
+            if (--filterRampRemaining_ == 0) {
+                currentCutoffHz_ = targetCutoffHz_;
+                currentFilterGain_ = targetFilterGain_;
+            }
+        }
+        float x = sample * currentFilterGain_;
+        if (currentCutoffHz_ >= 23999.0f) {
+            lowpassState_ = x;
+            return x;
+        }
+        const float alpha = 1.0f - std::exp(-2.0f * kPi * currentCutoffHz_ / float(kSampleRate));
+        lowpassState_ += alpha * (x - lowpassState_);
+        return lowpassState_;
+    };
     if (hasBgm) {
         size_t i = 0;
         while (i < count) {
             if (bgmIntroActive_ && !intro.empty()) {
                 const size_t introLen = intro.size();
                 const size_t take = std::min(count - i, introLen - bgmCursor_);
-                for (size_t k = 0; k < take; ++k) out[i + k] += intro[bgmCursor_ + k] * bgmGain;
+                for (size_t k = 0; k < take; ++k)
+                    out[i + k] += bgm_filter_sample(intro[bgmCursor_ + k] * bgmGain);
                 bgmCursor_ += take;
                 i += take;
                 if (bgmCursor_ >= introLen) {
@@ -338,7 +380,8 @@ size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
                 const size_t bgmLen = loop.size();
                 if (bgmLen == 0) break;
                 const size_t take = std::min(count - i, bgmLen - bgmCursor_);
-                for (size_t k = 0; k < take; ++k) out[i + k] += loop[bgmCursor_ + k] * bgmGain;
+                for (size_t k = 0; k < take; ++k)
+                    out[i + k] += bgm_filter_sample(loop[bgmCursor_ + k] * bgmGain);
                 bgmCursor_ += take;
                 i += take;
                 if (bgmCursor_ >= bgmLen) bgmCursor_ = 0;

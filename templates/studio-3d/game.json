@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "studio_3d",
+  "title": "WaterEngine | 3D Studio",
+  "window": {
+    "width": 1280,
+    "height": 720
+  },
+  "entry_script": "scripts/entry.lua",
+  "flow_script": "scripts/studio.lua",
+  "presentation": "presentation.json",
+  "render_profile": "studio-hero-v1"
+}

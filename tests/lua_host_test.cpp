@@ -311,6 +311,14 @@ int main(int argc, char** argv) {
                 assert(not engine.set_camera_cue(0,0,0,{fov_deg=180}))
                 assert(not engine.set_camera_cue(0,0,0,{fov_deg=60,hold_tick=1}))
                 assert(not engine.set_camera_cue(0,0,0,{target={x=1,y=2,z=3},duration_ticks=3601}))
+                assert(engine.set_camera_overlay({shake_intensity=0.6,shake_ms=120,fov_delta_deg=6,fov_ms=200,easing="smoothstep"}))
+                assert(not engine.set_camera_overlay({shake_ms=-1}))
+                assert(engine.set_screen_fx({exposure=-0.45,contrast=1.12,saturation=0.3,filter_r=0.72,filter_g=0.80,
+                    filter_b=1.0,vignette=0.42,chromatic=0.16,lens_distortion=-0.22,grain=0.10,flash_rgb=0xffffff,
+                    flash_alpha=0.42,weight=0.8}))
+                assert(not engine.set_screen_fx({weight=2}))
+                assert(engine.set_audio_filter({lowpass_hz=900,gain_percent=35,attack_ms=20,release_ms=120}))
+                assert(not engine.set_audio_filter({lowpass_hz=5}))
                 assert(engine.play_anim(1,"clip",125,{start=0.25,finish=0.75,speed=0.5,loop=true}))
                 assert(not engine.play_anim(1,"clip",10,{start=0.8,finish=0.2}))
                 assert(not engine.play_anim(1,"clip",10,{speed="1"}))
@@ -340,6 +348,12 @@ int main(int argc, char** argv) {
             h.camera_cue().options->eye != CameraPoint{1,2,3} ||
             h.camera_cue().options->mode != CameraCueOptions::Mode::absolute ||
             h.camera_cue().options->hold_ticks != 6 || h.camera_cue().options->fov_deg != 42 ||
+            !h.camera_overlay().active || h.camera_overlay().shake_ms != 120 ||
+            h.camera_overlay().fov_delta_deg != 6 || !h.camera_overlay().smoothstep ||
+            !h.screen_fx().active || h.screen_fx().saturation != 0.3f || h.screen_fx().weight != 0.8f ||
+            h.screen_fx().flash_rgb != 0xffffffu || h.screen_fx().flash_alpha != 0.42f ||
+            !h.audio_filter().active || h.audio_filter().lowpass_hz != 900.0f ||
+            h.audio_filter().gain != 0.35f || h.audio_filter().attack_ms != 20 ||
             h.anim_cues().size() != 1 || !h.anim_cues()[0].options ||
             !h.anim_cues()[0].options->loop || h.anim_cues()[0].options->finish != 0.75f) {
             std::cerr << "FAIL [author_presentation_dto]\n";

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "Lua 5.4",
+  "runtime.builtin": {
+    "basic": "enable",
+    "table": "enable",
+    "string": "enable",
+    "math": "enable",
+    "utf8": "enable",
+    "io": "disable",
+    "os": "disable",
+    "package": "disable",
+    "debug": "disable",
+    "coroutine": "disable",
+    "bit": "disable",
+    "bit32": "disable",
+    "ffi": "disable",
+    "jit": "disable"
+  },
+  "workspace.library": [
+    "tools/lua_defs"
+  ],
+  "workspace.checkThirdParty": false,
+  "diagnostics.enable": true,
+  "diagnostics.severity": {
+    "undefined-global": "Error",
+    "undefined-field": "Error",
+    "param-type-mismatch": "Error",
+    "assign-type-mismatch": "Error",
+    "return-type-mismatch": "Error",
+    "missing-parameter": "Error",
+    "redundant-parameter": "Error",
+    "lowercase-global": "Hint"
+  },
+  "type.checkTableShape": true
+}

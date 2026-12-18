@@ -1,4 +1,4 @@
-# Static presentation environment
+# Presentation environment
 
 In the JSON document referenced by game.json's presentation field, add
 an environment to one named level. The existing exposure, contrast,
@@ -42,9 +42,9 @@ lighting colors and optional background_rgb still work unchanged.
   existing background_rgb; omitting distance_fog leaves no configured
   distance fog. JSON unknown keys, missing subfields, out-of-range RGB and
   reversed/equal distances are errors with the full field path.
-- This is a static desktop presentation feature, not IBL/reflection probes,
-  an animated weather system, a moon/sky texture, or a substitute for shadow
-  geometry. Android is not validated for this feature.
+- The gradient and fog above are static defaults, not IBL/reflection probes,
+  a moon/sky texture, or a substitute for shadow geometry. See the optional
+  authoring fields below. Android runtime rendering is not validated here.
 
 Uses [Filament's built-in Skybox](https://github.com/google/filament/blob/v1.81.2/filament/src/details/Skybox.cpp)
 and [native linear fog](https://github.com/google/filament/blob/v1.81.2/shaders/src/surface_fog.fs);
@@ -199,11 +199,13 @@ and combining it with PBR is an explicit authoring error.
   default 16000; 0 disables optional diffuse irradiance. Its color
   uses `fill_rgb`. This is an authored constant diffuse fill, **not**
   image-based reflections, a reflection probe or baked GI.
-- `shadow_map_size`: 0 (default, no map), 256, 512, or 1024. Optional
+- `shadow_map_size`: 0 (default, no map), 256, 512, 1024, or 2048. Optional
   directional shadows limit shadow distance to 42 m. Local lights do
   not cast shadows. Toon actors can cast onto the opted-in stage;
   they keep their own lighting model. Use 0 for a lower budget; a
-  larger shadow map is not automatically better.
+  larger shadow map is not automatically better. The Studio render
+  profile's shadow cap (see [STUDIO_3D_PROFILE.md](STUDIO_3D_PROFILE.md))
+  may shorten it further.
 - `point_lights`: absent/empty or an array of at most four lights. Each
   requires world `x_cm`, `y_cm`, `z_cm` (integers −40000…40000), radius
   `radius_cm` 25…5000, and `lumens` 1…10000000. Optional `color_rgb` is
@@ -240,13 +242,15 @@ optional assets. For example, interior glass and brass can reflect a broad
 painted window probe even with no sky showing. This is a distant environment
 probe, not screen-space reflections, mirrors, realtime local objects or GI.
 Scene-level diffuse bounce is still the separately authored `fill_rgb` /
-`pbr.ambient_lux`, not recovered from the sky picture.
+`pbr.ambient_lux`, not recovered from the sky picture, unless
+`radiance.irradiance` supplies a baked 3-band irradiance SH (below).
 
 ```json
 "radiance": {
   "sky": "assets/env/afternoon-sky.ktx",
   "reflections": "assets/env/gallery-reflections.ktx",
-  "reflection_intensity_lux": 18000
+  "reflection_intensity_lux": 18000,
+  "irradiance": "assets/studio-irradiance.json"
 },
 "mobile": {
   "max_point_lights": 2,
@@ -275,6 +279,19 @@ Scene-level diffuse bounce is still the separately authored `fill_rgb` /
   a separately captured or authored panorama. See
   [Filament's environment-lighting reference](https://google.github.io/filament/main/filament.html)
   and the [KTX1 layout](https://registry.khronos.org/KTX/specs/1.0/ktxspec.v1.html).
+- `radiance.irradiance` (Windows capability `scene-irradiance-sh-v1`): optional
+  project-relative `assets/*.json` baked 3-band irradiance SH; requires
+  `environment.pbr`. When present it replaces the single-band constant
+  diffuse fill, and `pbr.ambient_lux` becomes the mean diffuse illuminance
+  scale (the SH is normalized so the mean luminance of `sh[0]` is 1.0).
+  Format: `{"bands":3,"scale":1000000,"sh":[[r,g,b] x 9]}` with integer
+  fixed-point coefficients (`value = integer / scale`, `scale` 1000…100000000,
+  coefficient magnitude ≤ 32, `sh[0]` mean luminance 0.001…16). Row order is
+  Filament `IndirectLight` irradiance: L00, L1−1(y), L10(z), L11(x), L2−2(xy),
+  L2−1(yz), L20(3z²−1), L21(xz), L22(x²−y²). Bake with
+  `python -B tools/assets/bake_irradiance_sh.py --recipe <recipe.json>
+  --output <assets/*.json> --samples 65536`. See
+  [STUDIO_3D_PROFILE.md](STUDIO_3D_PROFILE.md) for the hero-stage values.
 - Mobile caps (Android configured scenes only): `max_point_lights` 0–4,
   default 2; `max_shadow_map_size` 0/256/512, default 256; `sky_max_face`
   16/32/64/128/256, default 128; `reflection_max_face` 0/16/32/64, default
@@ -296,6 +313,54 @@ Scene-level diffuse bounce is still the separately authored `fill_rgb` /
   and reflections-only. `runner.scene_radiance` checks real output pixels,
   separate sky/probe switching, malformed KTX, path escape and invalid caps.
   Android build and ABI checks alone are not physical-device GPU acceptance.
+
+## Tone mapping and view effects (hero imaging stage)
+
+The environment fields below are available on the
+Windows desktop Runner when `--build-info` advertises `scene-tonemap-v1` and
+`scene-view-effects-v1` (first shipped with `studio-hero-v1`; full profile
+table and calibration data in [STUDIO_3D_PROFILE.md](STUDIO_3D_PROFILE.md)).
+
+- `exposure_tenths_ev`: integer tenths of an EV, −120…120 (−12.0…+12.0 EV).
+- `tonemap`: `aces` (default), `agx` (look `NONE`), `filmic`, or `pbr_neutral`.
+- `effects`: optional complete object; when present its sub-objects replace the
+  hero defaults as a set:
+  - `ao`: `enabled`, `type` (`gtao`/`sao`), `radius_cm` (1–2000, default 35),
+    `intensity_percent` (0–400, default 100), `quality`
+    (`low`/`medium`/`high`/`ultra`, default `high`), `bent_normals`
+    (boolean, default `false` — GTAO bent normals corrupt metallic spheres on
+    the OpenGL backend, leave off unless re-captured).
+  - `ssr`: `enabled`, `max_distance_cm`.
+  - `taa`: `enabled`, `feedback_percent`.
+  - `antialiasing`: `project` (default) preserves the project's existing
+    AA/MSAA policy; `fxaa` uses FXAA with one sample for this scene, then
+    restores the previous policy when the scene unloads. Probe
+    `--build-info` for `scene-antialiasing-v1` before declaring this key.
+    Windows only; Android validates the JSON but does not change its sampling.
+    Unknown values/types and `taa.enabled: true` alongside `fxaa` are rejected.
+  - `dof`: `enabled`, `coc_scale_percent`, `max_aperture_mm`.
+  - `vignette`: `enabled`, `mid_point_percent`, `feather_percent`.
+  - `dithering`: boolean; `shadows`: `pcf`/`pcss`/`vsm`;
+    `penumbra_percent`.
+- `studio-hero-v1` defaults: GTAO (`bent_normals:false`), TAA feedback 0.12,
+  PCSS shadows, dithering on; SSR/DOF/vignette off. Projects that omit
+  `render_profile`, `tonemap`, `effects` and `radiance.irradiance` keep their
+  previous pixels exactly.
+
+To isolate a scene with thin, high-contrast geometry from a project's 4×
+MSAA, add this inside its authored `environment`:
+
+```json
+"effects": {
+  "antialiasing": "fxaa",
+  "taa": { "enabled": false }
+}
+```
+
+As with any explicit `effects` block, set any other desired scene effects in
+that block; this example does not inherit the Hero effect defaults. The
+override does not change bloom, shadow resolution, the render profile,
+the simulation, or the HUD rules.
 
 ## Animated stage practicals and timing
 
@@ -319,3 +384,42 @@ For a visible lamp, export a few low-cost, opaque emissive pieces into the map G
 In a real level keep existing required PBR fields and combine this option with its baked reflection/light settings; the example adds only the practical. The GLB clip must be unique, nonempty, 0.05 to 120 seconds on Windows. An unbound clip leaves the stage static and reports it on desktop. Android animates the same named stage clip; the bounded optional 0–30-percent light flicker above is desktop-only (mobile uses the authored base intensity). No shadow-casting local light, gameplay physics, or texture generation is implied. Keep it an accent under a mobile light budget, not a replacement for a baked contact shadow, actual holes or beveled stone.
 
 For a sample-independent counter, optionally put `"frame_rate_overlay": true` in the separate game.json. Measure on the target device after warming it; the game engine cannot extrapolate a 16.7 ms Android frame budget from a desktop data point.
+
+
+## Optional weather and desktop sky budgets
+
+The Desktop Runner reports `weather-presentation-v1` and
+`desktop-sky-512-v1`. For a PBR level already using `distance_fog`, the
+optional `environment.weather` property can modulate the fog, fill and
+decorative embers. A fixed-clock example (the other environment fields
+remain in the same object):
+
+~~~json
+"weather": {
+  "ember_rgb": 16748857,
+  "phases": [
+    {"ticks": 720, "fog_end_cm": 11000, "fog_rgb": 5188925, "ambient_percent": 100, "embers": 0},
+    {"ticks": 600, "fog_end_cm": 9500, "fog_rgb": 5913169, "ambient_percent": 85, "embers": 4},
+    {"ticks": 840, "fog_end_cm": 8500, "fog_rgb": 6374995, "ambient_percent": 72, "embers": 8}
+  ],
+  "flash": {"phase": 3, "after_ticks": 480, "ticks": 18, "strength_percent": 32}
+}
+~~~
+
+Two to four phases, each 120–7200 visual ticks at 60 Hz. The fog end is
+in centimetres and must exceed the static start. Ambient is 40–140% of
+the authored level setting. Ember count is 0–12; colors are integer sRGB.
+An optional flash is a bounded light pulse, not bolt geometry; phase is
+one-based, start is relative to the phase, pulse length is 12–36 ticks
+and strength is 1–50%. It must fit within the phase. Missing `weather`
+preserves the static behavior. This system does not alter simulation,
+hit feedback or the saved state. Android keeps the static environment.
+
+Static `environment.radiance.sky` accepts KTX cubemap faces up to 512 px
+on desktop; the reflection budget is unchanged. Add
+`"mobile_sky": "assets/sky-mobile.ktx"` beside `sky` for a 128 or 256 px
+per-face mobile alternative, keeping the default path as the desktop
+input. The alternate is explicitly validated, requires the main sky,
+and is ignored on Windows. A skybox is translation-invariant; author a
+world mesh instead if a celestial object should have true positional
+parallax or be subject to scene-space lighting.

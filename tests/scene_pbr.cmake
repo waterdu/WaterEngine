@@ -12,7 +12,7 @@ endif()
 file(WRITE "${WORK}/invalid/presentation.json" "${invalid}")
 execute_process(COMMAND "${RUNNER}" --game "${WORK}/invalid" --headless --ticks 4 --save-dir "${WORK}/profile-negative"
   RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE error)
-if(status EQUAL 0 OR NOT "${log}${error}" MATCHES "pbr.shadow_map_size.*expected 0, 256, 512 or 1024")
+if(status EQUAL 0 OR NOT "${log}${error}" MATCHES "pbr.shadow_map_size.*expected 0, 256, 512, 1024 or 2048")
   message(FATAL_ERROR "invalid shadow size was not rejected: ${log}${error}")
 endif()
 string(REPLACE "\"lit\": {" "\"lit\": {\"material_overrides\":{\"x\":{\"tint_rgb\":0}}," conflicting "${valid}")
@@ -50,4 +50,3 @@ endif()
 if(NOT EXISTS "${frames}/frame-000000.png")
   message(FATAL_ERROR "missing PBR capture")
 endif()
-

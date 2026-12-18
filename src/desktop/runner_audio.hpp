@@ -77,6 +77,23 @@ public:
         }
     }
 
+    // Consumes the optional per-frame Lua filter command (BGM low-pass + ducking).
+    void apply_filter(waterengine::script::LuaHost& lua) {
+        const auto filter = lua.audio_filter();
+        lua.clear_audio_filter();
+        if (!live_) return;
+        const float hz = filter.active ? filter.lowpass_hz : 24000.0f;
+        const float gain = filter.active ? filter.gain : 1.0f;
+        mixer_.set_bgm_filter(hz, gain, filter.active ? int(filter.attack_ms) : 0,
+                              filter.active ? int(filter.release_ms) : 0);
+        if (verify_ && (std::abs(hz - last_filter_hz_) > 0.5f || std::abs(gain - last_filter_gain_) > 1e-3f)) {
+            std::cout << "RUNNER_AUDIO_FILTER active=" << int(filter.active)
+                      << " lowpass_hz=" << hz << " gain=" << gain << '\n';
+            last_filter_hz_ = hz;
+            last_filter_gain_ = gain;
+        }
+    }
+
     void minimized(bool value) {
         if (minimized_ == value) return;
         minimized_ = value;
@@ -87,7 +104,9 @@ public:
 
     void play(std::string_view id,float gain) {
         if (!live_ || mixer_.suspended()) return;
-        if (!mixer_.play_named(id,gain) && invalid_.insert(std::string(id)).second)
+        const bool played=mixer_.play_named(id,gain);
+        if (played && verify_) std::cout << "RUNNER_AUDIO_CUE id=" << id << " gain=" << gain << '\n';
+        if (!played && invalid_.insert(std::string(id)).second)
             std::cerr << "RUNNER_AUDIO_MISSING id=" << id << '\n';
     }
 
@@ -117,5 +136,6 @@ private:
     std::set<std::string,std::less<>> invalid_;
     bool verify_=false,live_=false,paused_=false,minimized_=false;
     bool forward_=true,reported_mix_=false;
+    float last_filter_hz_=24000.0f,last_filter_gain_=1.0f;
 };
 } // namespace desktop
