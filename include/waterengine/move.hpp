@@ -14,7 +14,7 @@ inline constexpr uint16_t hz = 60;
 inline constexpr uint32_t last_tick = 0xfffffffeu;
 
 using Input = input::Frame;
-inline constexpr uint16_t button_mask = 0x1ff;
+inline constexpr uint16_t button_mask = 0x0fff;
 using Inputs = std::array<Input, 2>;
 
 struct Config {

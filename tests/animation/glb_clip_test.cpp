@@ -168,6 +168,14 @@ void valid_pipeline() {
     CHECK(parsed->node_names[0] == "Root");
     CHECK(parsed->node_names[1] == "Arm");
     CHECK(parsed->node_names[2] == "Tip");
+    CHECK(parsed->node_skins == (std::vector<int>{-1, -1, -1}));
+    const auto named_skin = parse_glb(pack_glb(
+        R"({"asset":{"version":"2.0"},"nodes":[{"name":"Shaped Mesh","skin":0}],"skins":[{"joints":[0]}]})",{},false));
+    CHECK(named_skin && named_skin->node_skins == std::vector<int>{0});
+    CHECK(!parse_glb(pack_glb(
+        R"({"asset":{"version":"2.0"},"nodes":[{"name":"Invalid Ref","skin":1}],"skins":[{"joints":[0]}]})",{},false)));
+    CHECK(!parse_glb(pack_glb(
+        R"({"asset":{"version":"2.0"},"nodes":[{"name":"Invalid Ref","skin":-1}]})",{},false)));
     CHECK(parsed->bones[0].parent == -1);
     CHECK(parsed->bones[1].parent == 0);
     CHECK(parsed->bones[2].parent == 1);
@@ -232,6 +240,27 @@ void valid_pipeline() {
 }
 
 void edge_features() {
+    {
+        std::vector<std::byte> bin;
+        for (float v : {0.f,1.f,1.f,0.f,0.f,1.f}) append_f32(bin,v);
+        std::string json=R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":24}],
+          "bufferViews":[{"buffer":0,"byteLength":24}],
+          "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},
+                       {"bufferView":0,"byteOffset":8,"componentType":5126,"count":4,"type":"SCALAR"}],
+          "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"targets":[{},{}]}]}],
+          "animations":[{"samplers":[{"input":0,"output":1}],"channels":[
+          {"sampler":0,"target":{"node":0,"path":"weights"}}]}]})";
+        auto asset=parse_glb(pack_glb(json,bin));
+        CHECK(asset && asset->animations.at(0).morph_tracks.size()==1);
+        auto& track=asset->animations[0].morph_tracks[0];
+        float w[2]{};
+        CHECK(track.sample(.25,w) && w[0]==.75f && w[1]==.25f);
+        track.interpolation=Interpolation::Step;
+        CHECK(track.sample(.5,w) && w[0]==1 && w[1]==0);
+        CHECK(track.sample(1,w) && w[1]==1);
+        json.erase(json.find(",{}]"),3);
+        CHECK(!parse_glb(pack_glb(json,bin)));
+    }
     // 1. Minimal GLB without BIN chunk, skin without inverseBindMatrices (defaults to identity).
     const std::string json_no_bin =
         R"({"asset":{"version":"2.0"},"nodes":[{"name":"A","children":[1]},{"name":"B"}],"skins":[{"joints":[0,1]}]})";

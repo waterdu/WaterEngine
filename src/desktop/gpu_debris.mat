@@ -1,0 +1,56 @@
+material {
+    name : CinematicDebris,
+    shadingModel : unlit,
+    instanced : true,
+    requires : [ tangents ],
+    culling : back,
+    variables : [ shardTint ],
+    parameters : [
+        { type : sampler2d, name : spawnData },
+        { type : float3, name : origin },
+        { type : float4, name : clock },
+        { type : int, name : firstParticle },
+        { type : float3, name : stoneLight },
+        { type : float3, name : stoneDark }
+    ]
+}
+vertex {
+    float3 spinShard(float3 p, float yaw, float roll) {
+        float sr = sin(roll), cr = cos(roll);
+        p.xy = vec2(cr * p.x - sr * p.y, sr * p.x + cr * p.y);
+        float sy = sin(yaw), cy = cos(yaw);
+        p.xz = vec2(cy * p.x - sy * p.z, sy * p.x + cy * p.z);
+        return p;
+    }
+    void materialVertex(inout MaterialVertexInputs m) {
+        highp int index = materialParams.firstParticle + getInstanceIndex();
+        highp ivec2 loc = ivec2(index & 255, (index >> 8) * 3);
+        highp vec4 org = texelFetch(materialParams_spawnData, loc, 0);
+        highp vec4 vel = texelFetch(materialParams_spawnData, loc + ivec2(0, 1), 0);
+        highp vec4 spin = texelFetch(materialParams_spawnData, loc + ivec2(0, 2), 0);
+        highp float age = max(0.0, (materialParams.clock.x - org.w) / 60.0);
+        highp float gravity = materialParams.clock.y;
+        highp float floorY = materialParams.clock.z + 0.76 * vel.w;
+        highp vec3 center = materialParams.origin + org.xyz;
+        highp float flight = gravity > 0.0001
+            ? (vel.y + sqrt(vel.y*vel.y + 2.0*gravity*max(0.0, center.y-floorY))) / gravity
+            : age;
+        highp float t = min(age, flight);
+        highp float slide = min(max(0.0, age-flight), 0.30);
+        center.xz += vel.xz * (t + 0.35 * slide * (1.0 - slide / 0.60));
+        center.y = max(floorY, center.y + (vel.y - 0.5 * gravity * t) * t);
+        highp float angle = spin.x + (t + .25 * slide) * spin.y;
+        highp vec3 offset = getWorldOffset();
+        highp vec3 vertex = m.worldPosition.xyz + offset;
+        m.worldPosition.xyz = center + vel.w * spinShard(vertex, spin.z + angle * .3, angle) - offset;
+        float3 N = normalize(spinShard(m.worldNormal, spin.z + angle * .3, angle));
+        float L = max(0.0, dot(N, vec3(0.50, 0.78, 0.37)));
+        m.shardTint = vec4(mix(materialParams.stoneDark, materialParams.stoneLight, spin.w) * (0.55 + 0.75 * L), 1.0);
+    }
+}
+fragment {
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        m.baseColor = variable_shardTint;
+    }
+}

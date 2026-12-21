@@ -54,12 +54,16 @@ struct ProjectDesktopControls {
     std::array<std::string,4> move;
     std::array<std::vector<std::string>,9> buttons;
     std::array<uint16_t,4> direction_buttons{}; // local axes, separate from camera-relative world x/z
+    struct DoubleTapBinding { std::string key; uint16_t pulse{},edge{}; };
+    std::vector<DoubleTapBinding> double_tap;
+    uint8_t double_tap_window=18;
 };
 
 struct RunnerScreenPlayers {
     std::array<std::optional<float>,4> legacy;
     std::array<std::optional<waterengine::script::RunnerHudPoint>,2> head;
     std::array<std::optional<waterengine::script::RunnerHudBox>,2> body;
+    std::array<bool,2> head_visible_depth{};
 };
 
 struct RunnerWindowResult {

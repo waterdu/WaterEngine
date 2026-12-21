@@ -1,0 +1,106 @@
+material {
+    name : FlatLayerAndFx2D,
+    vertexDomain : device,
+    shadingModel : unlit,
+    requires : [uv0],
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    variantFilter : [skinning, shadowReceiver, vsm],
+    parameters : [
+        {type : sampler2d, name : farPlate}, {type : sampler2d, name : nearPlate},
+        {type : sampler2d, name : authoredMask},
+        {type : float4, name : farPose}, {type : float4, name : nearPose},
+        {type : float4, name : framing},  // horizontal crop, vertical crop, render aspect, vignette
+        {type : float4, name : clock},    // tick seconds, kick, flash, count
+        {type : float3, name : fallback},
+        {type : float4[3], name : effects},
+        {type : float4[3], name : positions}
+    ]
+}
+fragment {
+    vec2 plane(vec2 uv,vec4 pose){
+        float a=materialParams.framing.z;
+        vec2 rel=(uv-.5-pose.xy)*vec2(a,1.)/max(.45,pose.z*(1.0+materialParams.clock.y));
+        float s=sin(pose.w),c=cos(pose.w);
+        vec2 q=vec2(c*rel.x+s*rel.y,-s*rel.x+c*rel.y);
+        return .5+q/vec2(a,1.0)*materialParams.framing.xy;
+    }
+    float keepImage(vec2 uv){
+        return float(all(greaterThanEqual(uv,vec2(0.0)))&&all(lessThanEqual(uv,vec2(1.0))));
+    }
+    float hash2(vec2 n) {
+        return fract(sin(dot(n,vec2(97.211,61.91)))*43358.19);
+    }
+    vec4 opticalFx(vec2 uv,vec4 e,vec4 p,float when){
+        float mode=e.x,strength=e.y,z=e.z;
+        float t=when*e.w;
+        vec2 q=uv-p.xy;
+        float r=length(q*vec2(materialParams.framing.z,1.));
+        float a=atan(q.y,q.x);
+        if(mode<1.5) {
+            vec2 road=uv*vec2(70.,22.)*z;
+            road.x+=road.y*.16;
+            road.y-=t*8.9;
+            vec2 cell=floor(road);float n=hash2(cell+vec2(p.w,p.w*.31));
+            vec2 f=fract(road);
+            float line=(1.-smoothstep(.018,.098,abs(f.x-.31-.39*n)))*
+                smoothstep(.08,.3,f.y)*(1.-smoothstep(.61,.79,f.y));
+            return vec4(vec2(0.),line*step(.59,n)*strength*.55,0.);
+        }
+        if(mode<2.5){
+            float d=(1.-smoothstep(.04,.095,abs(sin(r*(51.+z*11.)-7.8*t))))*exp(-r*6.0);
+            return vec4(q*d*.017*strength,d*.11*strength,0.);
+        }
+        if(mode<3.5){
+            float hot=exp(-r*r*(12.+14.*z));
+            float rays=pow(max(0.,cos(4.*a+t*.42)),15.)*exp(-r*8.7)*.22;
+            return vec4(vec2(0.),(hot*.43+rays)*strength,0.);
+        }
+        if(mode<4.5){
+            vec2 s=uv*vec2(17.,29.)*z+vec2(t*.89,t*.72);
+            vec2 k=floor(s);vec2 l=fract(s)-.5;
+            float h=hash2(k+p.ww);
+            float dust=(1.-smoothstep(.02,.108+h*.08,length(l-vec2(h*.64-.32,h*.2))))*step(.51,h);
+            return vec4(vec2(0.),dust*strength*.48,0.);
+        }
+        if(mode<5.5){
+            float d=exp(-abs(q.x)*81.)*(1.-smoothstep(.09,.38,abs(q.y)));
+            vec2 warp=vec2(sin(t*3.3+q.y*18.),cos(t*1.91-q.y*12.0))*.014*d*strength;
+            return vec4(warp,d*.073*strength,0.);
+        }
+        if(mode<6.5){
+            float theta=sin(t*2.0);
+            float ring=length(vec2(q.x*(1.0+abs(theta)*.75),q.y))*z;
+            float b=(1.-smoothstep(.009,.017,abs(ring-.095)))*.48;
+            float center=(1.-smoothstep(.016,.032,max(abs(q.x),abs(q.y))))*.15;
+            return vec4(vec2(0.),(b+center)*strength,.5*(b+center)*strength);
+        }
+        return vec4(-q*strength*(.025+.078*exp(-r*3.0))*pow(.5+.5*sin(t*9.3-r*16.),2.),.00,0.);
+    }
+    void material(inout MaterialInputs m){
+        prepareMaterial(m);
+        vec2 uv=getUV0();
+        vec4 fx=vec4(0.);
+        for(int i=0;i<3;++i){
+            if(float(i)>=materialParams.clock.w)break;
+            vec4 params=materialParams.effects[i],p=materialParams.positions[i];
+            for(int j=0;j<4;++j){
+                if(float(j)>=p.z)break;
+                float t=materialParams.clock.x+float(j)/(60.*p.z);
+                fx+=opticalFx(uv,params,p,t)/p.z;
+            }
+        }
+        vec2 distorted=uv+clamp(fx.xy,vec2(-.09),vec2(.09));
+        vec2 backUV=plane(distorted,materialParams.farPose),nearUV=plane(distorted,materialParams.nearPose);
+        vec4 back=texture(materialParams_farPlate,clamp(backUV,vec2(.001),vec2(.999)));
+        vec4 near=texture(materialParams_nearPlate,clamp(nearUV,vec2(.001),vec2(.999)));
+        float alpha=near.a*texture(materialParams_authoredMask,clamp(nearUV,vec2(.001),vec2(.999))).r*keepImage(nearUV);
+        vec3 c=mix(mix(materialParams.fallback,back.rgb,back.a),near.rgb,alpha);
+        float v=smoothstep(.24,.87,length((uv-.5)*vec2(1.32,1.02)));
+        c*=1.0-materialParams.framing.w*v*.52;
+        c+=mix(vec3(.56,.73,.92),vec3(.95,.49,.16),clamp(fx.w*5.0,0.,1.))*clamp(fx.z,0.,1.5);
+        c=mix(max(c,vec3(0.)),vec3(.97,.93,.86),clamp(materialParams.clock.z,0.,.50));
+        m.baseColor=vec4(c,1.0);
+    }
+}

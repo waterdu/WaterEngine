@@ -139,12 +139,15 @@ NativeMatch::NativeMatch(std::string_view id, const we_match_setup_v1& setup, st
         }
         if (!state_) throw std::runtime_error("native match create returned no session");
         visual_reader_ = reinterpret_cast<we_match_read_visual_v1>(symbol("we_read_match_visual_v1"));
+        clock_reader_ = reinterpret_cast<we_match_read_clock_v1>(symbol("we_read_match_clock_v1"));
         presentation_reader_ = reinterpret_cast<we_match_read_presentation_v2>(symbol("we_read_match_presentation_v2"));
         combat_hud_reader_ = reinterpret_cast<we_match_read_combat_hud_v1>(symbol("we_read_match_combat_hud_v1"));
 #ifdef WATERENGINE_RUNNER_DESKTOP
         motion_reader_ = reinterpret_cast<we_match_read_motion_v1>(symbol("we_read_match_motion_v1"));
         melee_reader_ = reinterpret_cast<we_match_read_melee_v1>(symbol("we_read_match_melee_v1"));
-        projectile_reader_ = reinterpret_cast<we_match_read_projectiles_v1>(symbol("we_read_match_projectiles_v1"));
+        projectile_reader_v2_ = reinterpret_cast<we_match_read_projectiles_v2>(symbol("we_read_match_projectiles_v2"));
+        if (!projectile_reader_v2_)
+            projectile_reader_ = reinterpret_cast<we_match_read_projectiles_v1>(symbol("we_read_match_projectiles_v1"));
 #endif
         checked(api_->read(state_, &frame_), "read");
         if (const auto caps = reinterpret_cast<we_match_read_actions_v1>(symbol("we_read_match_actions_v1"))) {
@@ -187,7 +190,15 @@ std::optional<we_match_presentation_v2> NativeMatch::presentation() const noexce
     for (uint32_t i=0;i<out.event_count;++i) {
         const auto& e=out.events[i];
         if (!(e.id_hi || e.id_lo) || e.tick > out.confirmed_tick || e.kind < WE_PRESENT_EVENT_HIT || e.kind > WE_PRESENT_EVENT_MAX || e.source>2 || e.target>2 || e.action_slot>65535 ||
-            (e.flags & ~WE_PRESENT_EVENT_HAS_POSITION)) return {};
+            (e.flags & ~(WE_PRESENT_EVENT_HAS_POSITION|WE_PRESENT_EVENT_CLASH_PROXY|WE_PRESENT_EVENT_EARLY_MELEE_COUNTER))) return {};
+        if (e.kind==WE_PRESENT_EVENT_MELEE_CLASH) {
+            const auto grade=e.reserved & 255u, other=(e.reserved>>8)&255u;
+            if(!e.source || !e.target || e.source==e.target || !e.action_slot || !other ||
+               grade<1 || grade>3 || e.reserved>>22 ||
+               (e.flags&WE_PRESENT_EVENT_EARLY_MELEE_COUNTER) ||
+               ((e.flags&WE_PRESENT_EVENT_CLASH_PROXY) && !(e.flags&WE_PRESENT_EVENT_HAS_POSITION))) return {};
+        } else if((e.flags&WE_PRESENT_EVENT_CLASH_PROXY) ||
+                  ((e.flags&WE_PRESENT_EVENT_EARLY_MELEE_COUNTER) && e.kind!=WE_PRESENT_EVENT_HIT)) return {};
     }
     return out;
 }
@@ -209,12 +220,8 @@ std::optional<we_match_melee_v1> NativeMatch::melee() const noexcept {
     return out;
 }
 
-std::optional<we_match_projectiles_v1> NativeMatch::projectiles() const noexcept {
-    if (!projectile_reader_ || !state_) return {};
-    we_match_projectiles_v1 out{};
-    out.struct_size=sizeof(out);
-    if (projectile_reader_(state_,&out) || !valid_projectile_frame(out,frame_)) return {};
-    return out;
+std::optional<we_match_projectiles_v2> NativeMatch::projectiles() const noexcept {
+    return read_projectile_frame(state_,frame_,projectile_reader_v2_,projectile_reader_);
 }
 
 std::optional<we_match_combat_hud_v1> NativeMatch::combat_hud() const noexcept {
@@ -230,6 +237,16 @@ std::optional<we_match_combat_hud_v1> NativeMatch::combat_hud() const noexcept {
         if (v.hits ? (v.source!=2u-seat || !v.hit_tick) :
             (v.damage||v.rate_bp||v.limit_percent||v.source||v.hit_tick||v.flags)) return {};
     }
+    return out;
+}
+
+std::optional<we_match_clock_v1> NativeMatch::clock() const noexcept {
+    if(!clock_reader_ || !state_) return {};
+    we_match_clock_v1 out{};
+    out.struct_size=sizeof(out);
+    if(clock_reader_(state_,&out) || out.struct_size!=sizeof(out) ||
+       out.tick!=frame_.tick || out.round!=frame_.round || out.reserved ||
+       out.combat_tick>out.tick || out.freeze_remaining>600u) return {};
     return out;
 }
 

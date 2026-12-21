@@ -1,0 +1,94 @@
+material {
+    name : CelestialBackdrop,
+    vertexDomain : device,
+    shadingModel : unlit,
+    culling : none,
+    depthWrite : false,
+    variantFilter : [skinning, shadowReceiver, vsm],
+    variables : [direction],
+    parameters : [
+        {type : float3, name : zenithColor},
+        {type : float3, name : horizonColor},
+        {type : float3, name : nadirColor},
+        {type : float3, name : cloudColor},
+        {type : float3, name : solarDirection},
+        {type : float3, name : solarColor},
+        {type : float4, name : factors},
+        {type : samplerCubemap, name : panoramaCube},
+        {type : float3, name : moonDirection},
+        {type : float4, name : dome},
+        {type : float4, name : discs},
+        {type : float, name : moonLuminance}
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs m) {
+        float4 p = getViewFromClipMatrix() * vec4(getPosition().xy, 0.75, 1.0);
+        m.direction.xyz = mat3(getWorldFromViewMatrix()) * p.xyz;
+    }
+}
+
+fragment {
+    float cloudHash(float3 p) {
+        p = fract(p * .1031);
+        p += dot(p, p.yzx + 31.32);
+        return fract((p.x + p.y) * p.z);
+    }
+    float cloudNoise(float3 p) {
+        float3 k = floor(p);
+        float3 t = fract(p);
+        t = t*t*(3.0-2.0*t);
+        float a = mix(cloudHash(k),cloudHash(k+vec3(1,0,0)),t.x);
+        float b = mix(cloudHash(k+vec3(0,1,0)),cloudHash(k+vec3(1,1,0)),t.x);
+        float c = mix(cloudHash(k+vec3(0,0,1)),cloudHash(k+vec3(1,0,1)),t.x);
+        float d = mix(cloudHash(k+vec3(0,1,1)),cloudHash(k+vec3(1,1,1)),t.x);
+        return mix(mix(a,b,t.y),mix(c,d,t.y),t.z);
+    }
+    void material(inout MaterialInputs outMat) {
+        prepareMaterial(outMat);
+        vec3 ray = normalize(variable_direction.xyz);
+        float h = ray.y;
+        vec3 color = mix(materialParams.horizonColor,
+                    h>=0.0 ? materialParams.zenithColor : materialParams.nadirColor,
+                    pow(abs(h),.58));
+        vec4 f=materialParams.factors; // clouds, stars, daylight, loop-closed author angle
+        float sky = smoothstep(.018,.15,h);
+        vec3 projected=vec3(ray.x*materialParams.dome.x+ray.z*materialParams.dome.y,
+            ray.y,-ray.x*materialParams.dome.y+ray.z*materialParams.dome.x);
+        float phase=clamp(f.z*.65,0.0,1.0);
+        vec3 hdr=texture(materialParams_panoramaCube,projected).rgb;
+        color=mix(color,hdr*mix(.038,.82,phase),materialParams.dome.z*smoothstep(-.04,.17,h));
+        float sun = max(0.0,dot(ray,materialParams.solarDirection));
+        float aureole = pow(sun,13.0)*.20 + pow(sun,180.0)*.62;
+        color += materialParams.solarColor*aureole*f.z*sky;
+        float cloud = 0.0;
+        if (f.x > .001 && sky > .001) {
+            vec3 q = ray*vec3(14.0,29.0,14.0) + vec3(sin(f.w)*.12, 0.0, cos(f.w)*.12);
+            float n = .72*cloudNoise(q) + .19*cloudNoise(q*2.7) + .09*cloudNoise(q*5.3);
+            cloud = smoothstep(.72-.31*f.x,.90-.24*f.x,n)*sky;
+            vec3 litCloud = materialParams.cloudColor * (.66 + .38*aureole);
+            color = mix(color,litCloud,cloud*.88);
+        }
+        if (f.y > .001 && sky > .001) {
+            // Normalize to the dominant-axis cube. Stable directions, no frame
+            // random seeds or cube uploads; triangle interpolation is camera relative.
+            vec3 p = ray/max(abs(ray.x),max(abs(ray.y),abs(ray.z)))*181.0;
+            vec3 cell=floor(p), local=fract(p)-.5;
+            float seed=cloudHash(cell);
+            vec3 off=vec3(cloudHash(cell+2.6),cloudHash(cell-7.4),cloudHash(cell+9.5))*.48-.24;
+            float spot=1.0-smoothstep(.035,.20,length(cross(local-off,ray)));
+            float star = step(.986,seed)*spot*sky*f.y*(1.0-cloud)*.55;
+            color += vec3(.74,.83,1.0)*star;
+        }
+        vec4 d=materialParams.discs;
+        float sDisc=smoothstep(d.x,d.y,dot(ray,materialParams.solarDirection));
+        float mDot=dot(ray,materialParams.moonDirection);
+        float mDisc=smoothstep(d.z,d.w,mDot);
+        float visible=(1.0-cloud*.82)*smoothstep(-.003,.035,h);
+        color+=materialParams.solarColor*sDisc*visible*min(f.z,1.3)*materialParams.dome.w;
+        color+=vec3(.58,.72,1.0)*(mDisc+pow(max(0.0,mDot),155.0)*.13)*
+               visible*materialParams.factors.y*materialParams.moonLuminance;
+        outMat.baseColor=vec4(max(vec3(0.0),color),1.0);
+    }
+}

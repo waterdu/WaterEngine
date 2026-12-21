@@ -1,0 +1,26 @@
+
+material {
+    name : OriginalSchoolFish,
+    shadingModel : unlit,
+    culling : none,
+    requires : [uv0],
+    variantFilter : [skinning, shadowReceiver, vsm],
+    parameters : [{type : float3, name : tint},{type : float, name : seed},
+                  {type : float3, name : transmitted},{type : float3, name : waterTint}]
+}
+fragment {
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        vec2 uv=getUV0();
+        float a=sin(uv.x*20.0+cos(uv.y*10.1)*2.6+materialParams.seed);
+        float b=cos(uv.x*12.1-uv.y*8.4+1.17);
+        float patches=smoothstep(.05,.59,.59*a+.41*b);
+        float scales=pow(max(0.0,sin((uv.x+uv.y*.21)*78.0)*sin(uv.y*97.0)),4.0)*.11;
+        vec3 g=mix(materialParams.tint,vec3(.77,.40,.16),patches*.72);
+        float eye=max(1.0-smoothstep(.004,.025,length(uv-vec2(.83,.19))),
+                      1.0-smoothstep(.004,.025,length(uv-vec2(.83,.79))));
+        vec3 skin=mix(g*(.82+scales),vec3(.035,.028,.020),eye);
+        vec3 depthShade=skin*materialParams.transmitted+materialParams.waterTint*(1.0-materialParams.transmitted);
+        m.baseColor=vec4(depthShade,1.0);
+    }
+}

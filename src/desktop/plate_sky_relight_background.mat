@@ -1,0 +1,92 @@
+
+material {
+    name : PlateSkyRelightBackground,
+    vertexDomain : device,
+    shadingModel : unlit,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    requires : [uv0],
+    variables : [domeDirection],
+    variantFilter : [skinning, shadowReceiver, vsm],
+    parameters : [
+        {type : sampler2d, name : relightSky}, {type : sampler2d, name : relightRidge},
+        {type : float4, name : relightSun}, {type : float4, name : relightOptic},
+        {type : float4, name : relightHorizon}, {type : float4, name : relightShade},
+        {type : float3, name : relightRight}, {type : float3, name : relightUp},
+        {type : float3, name : relightBack}, {type : float, name : relightReflection},
+        {type : float, name : relightHorizonShift},
+        {type : float3, name : relightCameraFront}, {type : float3, name : relightCameraRight},
+        {type : float3, name : relightCameraUp}, {type : float4, name : relightCameraLens},
+        {type : sampler2d, name : colorMap},
+        {type : samplerCubemap, name : panorama},
+        {type : float, name : hasHdr},
+        {type : sampler2d, name : depthMap},
+        {type : sampler2d, name : vegetationMap},
+        {type : float4, name : depthLens}, // optical near, depth span, 2*tan(hfov/2), 2*tan(vfov/2)
+        {type : float4, name : surfaceLight}, // shadow, foliage glint, haze gain, haze start
+        {type : float2, name : exposure},
+        {type : float4, name : framing},  // shift x/y, crop zoom, enable true sky holes
+        {type : float4, name : weather},  // deterministic time, sky energy, clouds, fallback blur in uv
+        {type : float3, name : horizon}, {type : float3, name : zenith}, {type : float3, name : skyFill}
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs m) {
+        vec4 ray = getViewFromClipMatrix() * vec4(getPosition().xy,0.75,1.0);
+        m.domeDirection.xyz = mat3(getWorldFromViewMatrix()) * ray.xyz;
+    }
+}
+fragment {
+    #include "plate_sky_relight.glsl"
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 uv=getUV0();
+        vec4 f=materialParams.framing;
+        vec2 ref=clamp((uv-.5)/f.z + .5 - f.xy,vec2(.002),vec2(.998));
+        float blur=materialParams.weather.w;
+        vec4 base=texture(materialParams_colorMap,ref);
+        // Small pull aperture: only bounded 2.5D guard, not extra unseen scenery.
+        if (base.a < .99 && base.a > .12) {
+            vec4 a=texture(materialParams_colorMap,ref+vec2(blur,0.0));
+            vec4 b=texture(materialParams_colorMap,ref-vec2(blur,0.0));
+            base=base*.68+(a+b)*.16;
+        }
+        float v=clamp((.62-ref.y)*2.32,0.0,1.0);
+        float tx=ref.x;
+        float pattern=sin(tx*11.3 + v*3.2 + materialParams.weather.x*.13) *
+                      sin(tx*17.0 - v*5.4 - materialParams.weather.x*.065);
+        vec3 sky=mix(materialParams.horizon,materialParams.zenith,pow(v,.72));
+        sky += materialParams.weather.z * smoothstep(.34,.77,pattern)*.23*vec3(1.,.92,.77);
+        sky *= materialParams.weather.y;
+        if (materialParams.hasHdr>.5) {
+            vec3 rays = normalize(variable_domeDirection.xyz);
+            vec3 hdr = textureLod(materialParams_panorama,rays,0.0).rgb;
+            sky = mix(sky,max(vec3(0.0),hdr)*materialParams.weather.y,.86);
+        }
+        vec4 r=materialParams.relightCameraLens;
+        vec2 viewxy=(uv-.5-r.zw)*r.xy;
+        vec3 live=materialParams.relightCameraFront+viewxy.x*materialParams.relightCameraRight
+                  -viewxy.y*materialParams.relightCameraUp;
+        sky=wePlateOpticalSky(wePlateWorldRay(live));
+        vec3 under=mix(materialParams.skyFill,sky,clamp(f.w,0.0,1.0));
+        // The bounded guard is the same original plate, not an ungraded second
+        // image: depth, continuous masks and light math match the main projection.
+        vec2 rg=round(texture(materialParams_depthMap,ref).rg*255.0);
+        float code=dot(rg,vec2(256.0,1.0));
+        vec4 lens=materialParams.depthLens;
+        float z=lens.x+lens.y*max(0.0,(code-1.0)/65534.0);
+        vec3 world=vec3((ref.x-.5)*lens.z*z,(.5-ref.y)*lens.w*z,-z);
+        float shade1=sin(world.x*.62+world.z*.26+materialParams.weather.x*.36);
+        float shade2=sin(world.x*.27-world.z*.51-materialParams.weather.x*.22+1.8);
+        float clouds=smoothstep(-.22,.61,.65*shade1+.35*shade2);
+        float leaves=clamp(dot(texture(materialParams_vegetationMap,ref),vec4(1.0)),0.0,1.0);
+        float flash=pow(clamp(sin(world.x*1.34+world.z*.89+materialParams.weather.x*1.31),0.0,1.0),4.0);
+        vec4 light=materialParams.surfaceLight;
+        vec3 painted=base.rgb*(1.0-light.x*clouds+leaves*light.y*flash);
+        painted=max(vec3(0.0),mix(vec3(.18),painted,materialParams.exposure.y)*materialParams.exposure.x);
+        float fog=1.0-exp(-light.z*max(0.0,z-light.w));
+        painted=mix(painted,materialParams.skyFill,clamp(fog,0.0,.92));
+        material.baseColor=vec4(mix(under,painted,base.a),1.0);
+    }
+}

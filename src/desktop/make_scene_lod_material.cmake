@@ -1,0 +1,13 @@
+# Keep opaque scene_instanced.mat unchanged, inherit the current shading and wind.
+file(READ "${SOURCE}" SOURCE_MAT)
+file(READ "${COVERAGE}" COVERAGE_CODE)
+set(old_header "    name : SceneInstancedToon,")
+set(old_fragment "        material.baseColor = vec4(cel + materialParams.rimColor * rim, 1.0);")
+string(FIND "${SOURCE_MAT}" "${old_header}" header)
+string(FIND "${SOURCE_MAT}" "${old_fragment}" fragment)
+if(header LESS 0 OR fragment LESS 0)
+    message(FATAL_ERROR "Scene batch coverage source anchors have changed")
+endif()
+string(REPLACE "${old_header}" "    name : SceneInstancedLodCoverage,\n    blending : masked,\n    alphaToCoverage : false," SOURCE_MAT "${SOURCE_MAT}")
+string(REPLACE "${old_fragment}" "${COVERAGE_CODE}" SOURCE_MAT "${SOURCE_MAT}")
+file(WRITE "${OUTPUT}" "${SOURCE_MAT}")

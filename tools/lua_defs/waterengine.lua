@@ -1,5 +1,5 @@
 ---@meta
--- AUTO-GENERATED from src/script/api_manifest.json (sha256=35dbc18be7b7867189ef269feba30d885e53e2e521c9b65e41f84ca4df4d3da3). Do not edit manually.
+-- AUTO-GENERATED from src/script/api_manifest.json (sha256=bdde1d4388d3dde536fdbfa51dff9697ee717f803b6c79529799929889b1daec). Do not edit manually.
 
 ---@class UiPoint (exact)
 ---@field x number
@@ -22,7 +22,7 @@
 ---@field value number?
 
 ---@class UiCommand (exact)
----@field kind "rect"|"text"|"image"|"button"|"progress"
+---@field kind "rect"|"text"|"image"|"button"|"progress"|"polyline"|"circle"|"polygon"
 ---@field x number
 ---@field y number
 ---@field w number
@@ -41,6 +41,7 @@
 ---@field anchor UiPoint?
 ---@field pivot UiPoint?
 ---@field space ("design"|"safe"|"viewport")?
+---@field head_seat (1|2)?
 ---@field focus boolean?
 ---@field slider boolean?
 ---@field disabled boolean?
@@ -48,6 +49,10 @@
 ---@field bold boolean?
 ---@field overflow ("clip"|"ellipsis"|"wrap")?
 ---@field font_family ("system"|"sans"|"serif"|"mono")?
+---@field font_asset string?
+---@field vertical_text boolean?
+---@field highlight_count integer?
+---@field highlight_color string|nil
 ---@field hover_color string?
 ---@field press_color string?
 ---@field focus_color string?
@@ -55,6 +60,12 @@
 ---@field reverse boolean?
 ---@field fill_to string?
 ---@field region integer?
+---@field points UiPoint[]?
+---@field line_width number?
+---@field closed boolean?
+---@field fill_color string?
+---@field start_deg number?
+---@field end_deg number?
 
 ---@class UiRegion (exact)
 ---@field id integer
@@ -93,6 +104,13 @@
 ---@field w number
 ---@field h number
 
+---@class FirstPersonCamera (exact)
+---@field eye CameraPoint
+---@field target CameraPoint
+---@field fov_deg number?
+---@field capture_mouse boolean?
+---@field capture_keys boolean?
+
 ---@class PreviewPointerEvent (exact)
 ---@field kind "down"|"move"|"up"|"cancel"|"wheel"
 ---@field touch boolean
@@ -122,6 +140,60 @@
 ---@field max_height integer
 ---@field error string?
 
+---@class StageSocketCue (exact)
+---@field parent integer
+---@field bone string
+---@field inherit_rotation boolean?
+
+---@class StageLinkCue (exact)
+---@field bone string
+---@field other integer
+---@field other_bone string
+---@field preset string
+---@field sag_cm integer?
+---@field width_cm integer?
+---@field samples integer?
+
+---@class StageBoneWeight (exact)
+---@field bone string
+---@field percent integer
+
+---@class StageContactTarget (exact)
+---@field point CameraPoint
+---@field bone string?
+
+---@class StageLimbContact (exact)
+---@field upper string
+---@field lower string
+---@field tip string
+---@field target StageContactTarget
+---@field pole CameraPoint
+---@field tip_axis CameraPoint?
+---@field goal_axis CameraPoint?
+---@field weight_percent integer?
+
+---@class StageAimContact (exact)
+---@field bone string
+---@field target StageContactTarget
+---@field forward CameraPoint
+---@field weight_percent integer?
+---@field max_degrees integer?
+
+---@class StagePoseContacts (exact)
+---@field limbs StageLimbContact[]?
+---@field aim StageAimContact?
+
+---@class StagePoseCue (exact)
+---@field layer_clip string?
+---@field weights StageBoneWeight[]?
+---@field phase_ticks integer?
+---@field speed_percent integer?
+---@field blend_percent integer?
+---@field far_distance_cm integer?
+---@field far_stride integer?
+---@field phase_lock boolean?
+---@field contacts StagePoseContacts?
+
 ---@class SceneModelCue (exact)
 ---@field id integer
 ---@field model integer
@@ -129,22 +201,122 @@
 ---@field y number
 ---@field z number
 ---@field yaw_deg number?
+---@field pitch_deg number?
+---@field roll_deg number?
 ---@field scale number?
+---@field tint_rgb integer?
 ---@field clip string?
 ---@field tick integer?
 ---@field loop boolean?
 ---@field pbr boolean?
+---@field visible boolean?
+---@field stage_pose StagePoseCue?
+---@field stage_socket StageSocketCue?
+---@field stage_links StageLinkCue[]?
+
+---@class TextCardCue (exact)
+---@field id integer
+---@field texture integer
+---@field x number
+---@field y number
+---@field z number
+---@field width_cm number?
+---@field height_cm number?
+---@field yaw_deg number?
+---@field pitch_deg number?
+---@field roll_deg number?
+---@field opacity_percent integer?
+---@field billboard boolean?
+---@field visible boolean?
+
+---@class FlowRibbonPoint (exact)
+---@field x number
+---@field y number
+---@field z number
+---@field width number?
+---@field opacity number?
+
+---@class FlowRibbonCue (exact)
+---@field preset string
+---@field tick integer
+---@field tail number?
+---@field head number?
+---@field gain number?
+---@field points FlowRibbonPoint[]?
+---@field speed number?
+---@field phase number?
+
+---@class EffectTimelineCue (exact)
+---@field id integer
+---@field at integer
+---@field effect string
+---@field x number
+---@field y number
+---@field z number
+---@field yaw_deg number?
+---@field gain number?
+
+---@class EffectTimeline (exact)
+---@field tick integer
+---@field reduced_flash boolean?
+---@field cues EffectTimelineCue[]
+
+---@class TextTextureOptions (exact)
+---@field text string
+---@field font_size integer?
+---@field color string?
+---@field background string?
+---@field padding integer?
+---@field center boolean?
+---@field max_width integer?
+---@field align ("left"|"center"|"right")?
+---@field line_height_percent integer?
+---@field outline boolean?
+---@field outline_color string?
+---@field outline_px integer?
+---@field font_id string?
+
+---@class TextTextureInfo (exact)
+---@field width integer
+---@field height integer
+---@field version integer
+---@field checksum integer
+
+---@class ScreenshotStyle (exact)
+---@field caption string?
+---@field border_percent integer?
+---@field band_percent integer?
+---@field caption_size_px integer?
+---@field border_rgb integer?
+---@field band_rgb integer?
+---@field caption_rgb integer?
+
+---@class CinemaLookOptions
+---@field yaw_deg number?
+---@field pitch_deg number?
+---@field pan_m number?
+---@field zoom number?
 
 ---@class UiFrameOptions (exact)
 ---@field preview_fighter integer?
 ---@field preview_pointer PreviewPointerRegion?
 ---@field preview_rotation PreviewRotation?
+---@field first_person FirstPersonCamera?
 ---@field material_fabric MaterialFabric[]?
 ---@field preview_arena string?
+---@field scene_region string?
 ---@field scene_models SceneModelCue[]?
+---@field text_cards TextCardCue[]?
+---@field flow_ribbons FlowRibbonCue[]?
+---@field vfx_timeline EffectTimeline?
 ---@field preview_epoch integer?
+---@field cinema_tick integer?
+---@field cinema_focus_model integer?
+---@field cinema_audio boolean?
+---@field cinema_look CinemaLookOptions?
 ---@field preview_paused boolean?
 ---@field preview_deferred boolean?
+---@field preview_standin integer?
 ---@field scale_mode ("fit"|"balanced")?
 ---@field block_battle_controls boolean?
 ---@field desktop_window DesktopWindowRequest?
@@ -157,6 +329,10 @@
 ---@field eye CameraPoint?
 ---@field target CameraPoint?
 ---@field fov_deg number?
+---@field focal_length_mm number?
+---@field fstop number?
+---@field focus_distance_m number?
+---@field shutter_degrees number?
 ---@field duration_ticks integer?
 ---@field hold_ticks integer?
 ---@field easing ("linear"|"smoothstep")?
@@ -188,6 +364,11 @@
 ---@field gain_percent number?
 ---@field attack_ms integer?
 ---@field release_ms integer?
+
+---@class MusicBeatStingerOptions (exact)
+---@field duck_gain number?
+---@field duck_ms integer?
+---@field quantize ("immediate"|"beat"|"bar")?
 
 ---@class AnimCueOptions (exact)
 ---@field start number?
@@ -237,6 +418,8 @@
 
 ---@class RunnerState (exact)
 ---@field direct_available boolean
+---@field head_ui_anchors boolean?
+---@field duel_intro_step integer?
 ---@field mode string
 ---@field phase string
 ---@field level_id string
@@ -248,6 +431,7 @@
 ---@field paused boolean
 ---@field p1_buttons integer?
 ---@field p2_buttons integer?
+---@field combat_tick integer?
 ---@field p1_mana integer?
 ---@field p2_mana integer?
 ---@field local_seat integer?
@@ -288,6 +472,13 @@
 ---@field confirm boolean
 ---@field back boolean
 ---@field restart boolean
+---@field look_dx number?
+---@field look_dy number?
+---@field move_forward boolean?
+---@field move_back boolean?
+---@field move_left boolean?
+---@field move_right boolean?
+---@field jump boolean?
 ---@field menu_item integer?
 ---@field ui_event UiInputEvent?
 ---@field preview_pointer PreviewPointerEvent[]?
@@ -299,6 +490,125 @@
 ---@field locked boolean
 ---@field distance_cm integer
 ---@field in_manual_grace boolean
+
+---@class CameraLens (exact)
+---@field eye number[]
+---@field target number[]
+---@field fov number
+---@field near number?
+---@field aspect number?
+
+---@class CameraProjection (exact)
+---@field x number
+---@field y number
+---@field depth number
+---@field visible boolean
+
+---@class CameraRay (exact)
+---@field ox number
+---@field oy number
+---@field oz number
+---@field dx number
+---@field dy number
+---@field dz number
+
+---@class CameraPlaneHit (exact)
+---@field x number
+---@field y number
+---@field z number
+---@field depth number
+
+---@class WalkerOptions (exact)
+---@field x number?
+---@field y number?
+---@field z number?
+---@field yaw_deg number?
+---@field pitch_deg number?
+---@field radius number?
+---@field height number?
+---@field eye_height number?
+---@field speed number?
+---@field gravity number?
+---@field jump_speed number?
+---@field max_step number?
+---@field max_slope_deg number?
+---@field ground_snap number?
+---@field base_ground number?
+
+---@class WalkerBox (exact)
+---@field min_x number
+---@field min_y number
+---@field min_z number
+---@field max_x number
+---@field max_y number
+---@field max_z number
+
+---@class WalkerRamp (exact)
+---@field min_x number
+---@field min_z number
+---@field max_x number
+---@field max_z number
+---@field y_min number
+---@field y_max number
+---@field axis ("x"|"z")?
+
+---@class WalkerHeightfield (exact)
+---@field origin_x number
+---@field origin_z number
+---@field cell_size number
+---@field width integer
+---@field height integer
+---@field heights number[]
+
+---@class WalkerMesh (exact)
+---@field vertices number[]
+---@field indices integer[]
+
+---@class WalkerInput (exact)
+---@field forward number?
+---@field strafe number?
+---@field jump boolean?
+---@field look_dx number?
+---@field look_dy number?
+
+---@class WalkerState (exact)
+---@field x number
+---@field y number
+---@field z number
+---@field yaw_deg number
+---@field pitch_deg number
+---@field eye_x number
+---@field eye_y number
+---@field eye_z number
+---@field vy number
+---@field grounded boolean
+
+---@class LevelObjectInfo (exact)
+---@field id string
+---@field model string
+---@field x integer
+---@field y integer
+---@field z integer
+---@field yaw_deg integer
+---@field pitch_deg integer
+---@field roll_deg integer
+---@field scale_percent integer
+---@field visible boolean
+---@field loop boolean
+---@field clip string?
+---@field collider_enabled boolean
+---@field collider_shape string
+---@field min_x integer
+---@field min_y integer
+---@field min_z integer
+---@field max_x integer
+---@field max_y integer
+---@field max_z integer
+
+---@class LevelObjectHit (exact)
+---@field id string
+---@field t_num integer
+---@field t_den integer
 
 ---@class WaterEngineHostApi (exact)
 engine = {}
@@ -329,6 +639,11 @@ function engine.get_entity_health(handle_id, generation) end
 ---@return boolean ok
 ---@return string? err
 function engine.set_hud_state(title, hp_text, hp_ratio, mana_text, mana_ratio, lock_badge, alert_text, disabled_text, alert_active, disabled_badge_visible) end
+
+---@param visible boolean
+---@return boolean ok
+---@return string? err
+function engine.set_frame_rate_overlay(visible) end
 
 ---@param scale number
 ---@return boolean ok
@@ -426,13 +741,249 @@ function engine.material_fabric_version() end
 function engine.scene_models_version() end
 
 ---@return integer version
+function engine.flow_ribbons_version() end
+
+---@return integer version
 function engine.preview_stream_version() end
 
 ---@return integer version
 function engine.preview_pointer_version() end
 
 ---@return integer version
+function engine.view_projection_version() end
+
+---@param camera CameraLens
+---@param x number
+---@param y number
+---@param z number
+---@return CameraProjection? projection
+---@return string? err
+function engine.world_to_view(camera, x, y, z) end
+
+---@param camera CameraLens
+---@param view_x number
+---@param view_y number
+---@param aspect number?
+---@return CameraRay? ray
+---@return string? err
+function engine.screen_ray(camera, view_x, view_y, aspect) end
+
+---@param camera CameraLens
+---@param view_x number
+---@param view_y number
+---@param plane_y number
+---@param aspect number?
+---@return CameraPlaneHit? hit
+---@return string? err
+function engine.view_to_plane(camera, view_x, view_y, plane_y, aspect) end
+
+---@return integer version
 function engine.ui_layout_version() end
+
+---@return integer version
+function engine.ui_primitives_version() end
+
+---@return integer version
+function engine.screenshot_export_version() end
+
+---@param filename string?
+---@param style ScreenshotStyle?
+---@return boolean? ok
+---@return string? err
+function engine.request_screenshot(filename, style) end
+
+---@param layers table<string, number>
+---@param fade_ms integer?
+---@return boolean? ok
+---@return string? err
+function engine.set_audio_layers(layers, fade_ms) end
+
+---@return integer version
+function engine.music_beat_version() end
+
+---@param bpm number
+---@param beats_per_bar integer?
+---@return boolean? ok
+---@return string? err
+function engine.music_beat_configure(bpm, beats_per_bar) end
+
+---@param id string
+---@param layers table<string, number>
+---@param fade_ms integer?
+---@return boolean? ok
+---@return string? err
+function engine.music_beat_define_state(id, layers, fade_ms) end
+
+---@param id string
+---@param quantize ("immediate"|"beat"|"bar")?
+---@return boolean? ok
+---@return string? err
+function engine.music_beat_set_state(id, quantize) end
+
+---@param id string
+---@param options MusicBeatStingerOptions?
+---@return boolean? ok
+---@return string? err
+function engine.music_beat_stinger(id, options) end
+
+---@return integer version
+function engine.text_texture_version() end
+
+---@return integer version
+function engine.text_font_version() end
+
+---@param id string
+---@param rel_path string
+---@return boolean? ok
+---@return string? err
+function engine.load_text_font(id, rel_path) end
+
+---@return integer version
+function engine.text_card_version() end
+
+---@param options TextTextureOptions
+---@return integer? handle
+---@return integer? width
+---@return integer? height
+---@return string? err
+function engine.create_text_texture(options) end
+
+---@param handle integer
+---@param options TextTextureOptions
+---@return boolean? ok
+---@return string? err
+function engine.update_text_texture(handle, options) end
+
+---@param handle integer
+---@return boolean? ok
+---@return string? err
+function engine.release_text_texture(handle) end
+
+---@param handle integer
+---@return TextTextureInfo? info
+---@return string? err
+function engine.text_texture_info(handle) end
+
+---@return integer version
+function engine.walker_version() end
+
+---@param options WalkerOptions
+---@return integer? id
+---@return string? err
+function engine.walker_create(options) end
+
+---@param id integer
+---@return boolean? ok
+---@return string? err
+function engine.walker_destroy(id) end
+
+---@param id integer
+---@param box WalkerBox
+---@return boolean? ok
+---@return string? err
+function engine.walker_add_box(id, box) end
+
+---@param id integer
+---@param ramp WalkerRamp
+---@return boolean? ok
+---@return string? err
+function engine.walker_add_ramp(id, ramp) end
+
+---@param id integer
+---@param field WalkerHeightfield
+---@return boolean? ok
+---@return string? err
+function engine.walker_add_heightfield(id, field) end
+
+---@param id integer
+---@param mesh WalkerMesh
+---@return boolean? ok
+---@return string? err
+function engine.walker_add_mesh(id, mesh) end
+
+---@param id integer
+---@param box WalkerBox
+---@param enabled boolean?
+---@return integer? handle
+---@return string? err
+function engine.walker_add_dynamic_box(id, box, enabled) end
+
+---@param id integer
+---@param handle integer
+---@param box WalkerBox
+---@param enabled boolean?
+---@return boolean? ok
+---@return string? err
+function engine.walker_update_dynamic_box(id, handle, box, enabled) end
+
+---@param id integer
+---@param handle integer
+---@return boolean? ok
+---@return string? err
+function engine.walker_remove_dynamic_box(id, handle) end
+
+---@param id integer
+---@param input WalkerInput
+---@return boolean? ok
+---@return string? err
+function engine.walker_set_input(id, input) end
+
+---@param id integer
+---@param ticks integer?
+---@return WalkerState? state
+---@return string? err
+function engine.walker_step(id, ticks) end
+
+---@param id integer
+---@return WalkerState? state
+---@return string? err
+function engine.walker_state(id) end
+
+---@return integer version
+function engine.level_objects_version() end
+
+---@param path string
+---@return integer? count
+---@return string? err
+function engine.level_objects_load(path) end
+
+---@return LevelObjectInfo[]? objects
+---@return string? err
+function engine.level_objects_info() end
+
+---@param id string
+---@param x integer
+---@param y integer
+---@param z integer
+---@return boolean? ok
+---@return string? err
+function engine.level_objects_set_transform(id, x, y, z) end
+
+---@param id string
+---@param enabled boolean
+---@return boolean? ok
+---@return string? err
+function engine.level_objects_set_collider_enabled(id, enabled) end
+
+---@param x integer
+---@param y integer
+---@param z integer
+---@param radius integer
+---@param layer_mask integer?
+---@return string[]? ids
+---@return string? err
+function engine.level_objects_query_sphere(x, y, z, radius, layer_mask) end
+
+---@param x0 integer
+---@param y0 integer
+---@param z0 integer
+---@param x1 integer
+---@param y1 integer
+---@param z1 integer
+---@param layer_mask integer?
+---@return LevelObjectHit? hit
+---@return string? err
+function engine.level_objects_cast_segment(x0, y0, z0, x1, y1, z1, layer_mask) end
 
 ---@param commands UiCommand[]
 ---@param hide_legacy boolean?
@@ -446,9 +997,10 @@ function engine.set_ui_frame(commands, hide_legacy, options) end
 ---@param level_id string
 ---@param mode "versus"|"practice"
 ---@param cpu integer?
+---@param duel_intro_steps integer?
 ---@return boolean ok
 ---@return string? err
-function engine.start_match(p1, p2, level_id, mode, cpu) end
+function engine.start_match(p1, p2, level_id, mode, cpu, duel_intro_steps) end
 
 ---@param role string
 ---@param address string

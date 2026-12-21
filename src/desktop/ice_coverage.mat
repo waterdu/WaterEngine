@@ -1,0 +1,48 @@
+material {
+    name : IceCoverage,
+    shadingModel : lit,
+    doubleSided : true,
+    blending : masked,
+    maskThreshold : 0.5,
+    alphaToCoverage : false,
+    depthWrite : true,
+    parameters : [
+        { type : float4, name : baseColorFactor },
+        { type : float3, name : emissiveFactor },
+        { type : float, name : metallicFactor },
+        { type : float, name : roughnessFactor },
+        { type : float, name : normalScale },
+        { type : float, name : aoStrength },
+        { type : float, name : reflectance }
+    ]
+}
+fragment {
+#ifdef GL_ES
+#extension GL_OES_sample_variables : enable
+#endif
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 base = materialParams.baseColorFactor;
+        // Stochastic OIT: each layer owns a stable subset of samples. Depth selects
+        // the closest surviving fragment regardless of transparent draw order.
+        highp vec2 pixel = floor(gl_FragCoord.xy);
+        highp float seed = dot(base.rgb, vec3(17.0, 31.0, 53.0));
+        highp vec3 h = fract(vec3(pixel, seed) * vec3(.1031, .1030, .0973));
+        h += dot(h, h.yzx + 33.33);
+        highp float sampleValue = fract((h.x + h.y) * h.z);
+        // Stratify over four samples. Permute which sample is first per pixel so
+        // single-sample auxiliary passes also approximate the requested coverage.
+        int n = int(floor(4.0 * clamp(base.a, 0.0, 1.0) + sampleValue));
+        int first = int(4.0 * fract(h.x * 13.71));
+        int axis = 1 + int(3.0 * fract(seed * 0.618034));
+        int pair = (1 << first) | (1 << (first ^ axis));
+        int mask = n == 0 ? 0 : n == 1 ? 1 << first : n == 2 ? pair :
+                   n == 3 ? 15 ^ (1 << (first ^ (axis == 1 ? 2 : 1))) : 15;
+        gl_SampleMask[0] = mask | (mask << 4);
+        material.baseColor = vec4(base.rgb, 1.0);
+        material.metallic = materialParams.metallicFactor;
+        material.roughness = materialParams.roughnessFactor;
+        material.reflectance = materialParams.reflectance;
+        material.emissive = vec4(materialParams.emissiveFactor, 0.0);
+    }
+}

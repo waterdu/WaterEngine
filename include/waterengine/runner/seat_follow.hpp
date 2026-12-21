@@ -24,6 +24,7 @@ struct SeatFollowConfig {
     double pitch_min=-25,pitch_max=45,free_pitch_min=-55,free_pitch_max=89;
     bool auto_lock=true;
     bool hold_manual_until_activity=false;
+    bool keep_observation_on_melee=false; // Optional author policy; includes melee-driven root movement.
     bool zoom_enters_observation=true; // preserve the original opt-in policy by default
     bool invert_mouse_y=false;
     // World-space planes for authored flat spaces; opt-in, not map collision.
@@ -35,6 +36,7 @@ struct SeatFollowInput {
     // From accepted local simulation state, never raw attack/skill input.
     bool local_action=false;
     double look_scale=1.;
+    bool local_melee=false; // Accepted native melee pose, not raw input or a cosmetic clip.
 };
 // Interpolate positions for rendering only; never feed them to input or simulation.
 class SeatRenderTrack {
@@ -98,7 +100,7 @@ public:
             if (manual_change) {
                 observing_=true;
                 yaw_velocity_=0.;
-            } else if (observing_ && (moved || input.local_action)) {
+            } else if (observing_ && (moved || input.local_action) && !(c.keep_observation_on_melee && input.local_melee)) {
                 observing_=false;
                 grace_=0.;
                 yaw_velocity_=0.;

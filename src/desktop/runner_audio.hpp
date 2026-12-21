@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio_player.hpp"
+#include "story_audio_stage.hpp"
 #include "../script/runner_presentation.hpp"
 #include "waterengine/lua_host.hpp"
 #include "waterengine/runner/event_gate.hpp"
@@ -24,8 +25,9 @@ class RunnerAudio {
     using Selection = waterengine::runner::VisualSelection;
 
 public:
-    RunnerAudio(const Presentation* config, bool verify) : config_(config), verify_(verify) {
-        if (!config_ || config_->audio.empty()) return;
+    RunnerAudio(const Presentation* config, bool verify) : config_(config), story_(verify), verify_(verify) {
+        if (!config_ || (config_->audio.empty() &&
+            std::none_of(config_->levels.begin(),config_->levels.end(),[](const auto& pair){return bool(pair.second.show_audio);}))) return;
         live_ = mixer_.init(verify);
         for (const auto& [id,path] : config_->audio) {
             const auto utf8 = path.u8string();
@@ -77,6 +79,25 @@ public:
         }
     }
 
+    // Consumes the latest requested adaptive music layer set (if changed) and
+// crossfades looping named layers inside the BGM bus.
+    void apply_layers(waterengine::script::LuaHost& lua) {
+        const auto& state=lua.audio_layers();
+        if(applied_layers_ && *applied_layers_ == state) return;
+        applied_layers_=state;
+        if(!live_) return;
+        std::vector<std::pair<std::string,float>> valid;
+        for(const auto& layer:state.layers) {
+            if(mixer_.has_named(layer.id)) valid.emplace_back(layer.id,layer.volume);
+            else if(invalid_.insert("layer:"+layer.id).second)
+                std::cerr << "RUNNER_AUDIO_LAYER_MISSING id=" << layer.id << '\n';
+        }
+        mixer_.set_music_layers(valid,state.fade_ms);
+        if(verify_) std::cout << "RUNNER_AUDIO_LAYERS active=" << int(state.active)
+                              << " requested=" << state.layers.size() << " applied=" << valid.size()
+                              << " fade_ms=" << state.fade_ms << '\n';
+    }
+
     // Consumes the optional per-frame Lua filter command (BGM low-pass + ducking).
     void apply_filter(waterengine::script::LuaHost& lua) {
         const auto filter = lua.audio_filter();
@@ -92,6 +113,39 @@ public:
             last_filter_hz_ = hz;
             last_filter_gain_ = gain;
         }
+    }
+
+    // Consumes queued E7 beat-sync music direction commands (grid config,
+    // state definitions, quantized state changes and stingers).
+    void apply_music(waterengine::script::LuaHost& lua) {
+        const auto& commands = lua.music_beat_commands();
+        if (commands.empty()) return;
+        for (const auto& cmd : commands) {
+            using Kind = waterengine::script::MusicBeatCommand::Kind;
+            const auto quantize = static_cast<waterengine::audio::MusicQuantize>(cmd.quantize);
+            if (cmd.kind == Kind::Configure) {
+                if (!live_) continue;
+                mixer_.music_director().set_grid(cmd.bpm, cmd.beats_per_bar, 48000);
+                if (verify_) std::cout << "RUNNER_AUDIO_MUSIC grid bpm=" << cmd.bpm
+                                       << " beats_per_bar=" << cmd.beats_per_bar << '\n';
+            } else if (cmd.kind == Kind::DefineState) {
+                if (!live_) continue;
+                std::vector<std::pair<std::string, float>> layers;
+                for (const auto& layer : cmd.state.layers) layers.emplace_back(layer.id, layer.volume);
+                (void)mixer_.define_music_state(cmd.state.id, layers, cmd.state.fade_ms);
+            } else if (cmd.kind == Kind::SetState) {
+                if (!live_) continue;
+                (void)mixer_.set_music_state(cmd.state.id, quantize);
+                if (verify_) std::cout << "RUNNER_AUDIO_MUSIC state=" << cmd.state.id
+                                       << " quantize=" << cmd.quantize << '\n';
+            } else if (cmd.kind == Kind::Stinger) {
+                if (!live_) continue;
+                (void)mixer_.trigger_music_stinger(cmd.state.id, cmd.duck_gain, cmd.duck_ms, quantize);
+                if (verify_) std::cout << "RUNNER_AUDIO_MUSIC stinger=" << cmd.state.id
+                                       << " duck_gain=" << cmd.duck_gain << " quantize=" << cmd.quantize << '\n';
+            }
+        }
+        lua.clear_music_beat_commands();
     }
 
     void minimized(bool value) {
@@ -110,27 +164,61 @@ public:
             std::cerr << "RUNNER_AUDIO_MISSING id=" << id << '\n';
     }
 
-    void drain(waterengine::script::LuaHost& lua) {
-        if (new_tick()) for (const auto& cmd : lua.audio_cues()) play(cmd.cue_id,cmd.volume);
+    void drain(waterengine::script::LuaHost& lua,bool offline_intro_locked) {
+        if (waterengine::runner::presentation_lua_audio_allowed(forward_,paused_,offline_intro_locked))
+            for (const auto& cmd : lua.audio_cues()) play(cmd.cue_id,cmd.volume);
         lua.clear_audio_cues();
+    }
+
+    void stage_story(const waterengine::script::UiFrame& ui,bool battle) {
+        if(!live_)return;
+        const waterengine::runner::StoryAudio* program=nullptr;
+        uint32_t tick=0;
+        if(!battle && ui.cinema_audio && ui.cinema_tick && config_) {
+            const auto it=config_->levels.find(ui.preview_arena);
+            if(it!=config_->levels.end() && it->second.show_audio && it->second.show_timeline){
+                program=&*it->second.show_audio;
+                tick=std::min(*ui.cinema_tick,it->second.show_timeline->duration);
+            }
+        }
+        if(!program && !story_block_.enabled)return;
+        story_block_=story_.stage(program,tick);
+        if(story_block_.flush)mixer_.clear_queued_output();
     }
 
     void sample(std::array<float,800>& values) {
         if (!live_) return;
-        mixer_.render_mix_samples(values.data(),values.size());
+        if(story_block_.fresh)mixer_.render_mix_samples(values.data(),values.size(),story_block_.pcm);
+        else mixer_.render_mix_samples(values.data(),values.size());
+        story_block_.fresh=false;
         if (!reported_mix_ && std::any_of(values.begin(),values.end(),[](float v) { return v != 0; })) {
             reported_mix_ = true;
             if (verify_) std::cout << "RUNNER_AUDIO_MIX_OK rate=48000\n";
         }
     }
 
-    void pump() { if (live_ && !verify_ && !mixer_.suspended()) mixer_.pump(); }
+    void pump() {
+        if(!live_ || verify_ || mixer_.suspended())return;
+        if(story_block_.fresh){
+            const bool sent=mixer_.pump_story(story_block_.pcm);
+            story_block_.fresh=false;
+            if(!sent && !reported_story_device_){
+                std::cout<<"RUNNER_STORY_AUDIO_DEVICE status=waiting_or_silent_fallback\n";
+                reported_story_device_=true;
+            }
+        }else if(!story_block_.enabled) mixer_.pump();
+        // An enabled timeline without a fresh tick has no new story samples.
+    }
 
 private:
     static uint32_t frame_tick(const we_match_frame_v1* f) { return f ? f->tick : 0; }
     const Presentation* config_ = nullptr;
     AudioPlayer mixer_;
+    StoryAudioStage story_;
+    StoryAudioStage::Block story_block_;
+    bool reported_story_device_=false;
     std::optional<waterengine::script::AudioMixState> mix_;
+    std::optional<waterengine::script::AudioLayerState> applied_layers_;
     waterengine::runner::PresentationStepClock clock_;
     std::string_view loop_{}, intro_{};
     std::set<std::string,std::less<>> invalid_;

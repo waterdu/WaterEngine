@@ -7,6 +7,10 @@ int main() {
     LuaHost h;
     assert(h.camera_look_scale()==1.);
     const auto ready = h.load_chunk("runner_menu",R"(
+    local accepted,reason=engine.set_frame_rate_overlay("true")
+    assert(not accepted and reason=="invalid_frame_rate_overlay_type")
+    accepted,reason=engine.set_frame_rate_overlay(true)
+    assert(not accepted and reason=="frame_rate_overlay_unavailable")
     assert(engine.set_camera_look_scale(.5))
     local ok,why=engine.set_camera_look_scale("2")
     assert(not ok and why=="invalid_camera_look_scale_type")

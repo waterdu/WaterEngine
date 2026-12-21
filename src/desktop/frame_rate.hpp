@@ -37,6 +37,19 @@ public:
         for(std::size_t i=0;i<size_;++i) {sum+=intervals_[i];worst=std::max(worst,intervals_[i]);}
         return {static_cast<unsigned>(size_),size_*1.e9/sum,order[k]*1.e-6,worst*1.e-6};
     }
+    // Rate of observed frame boundaries over the most recent ~1s, independent
+    // of simulation refresh and of the debug percentile calculation.
+    double recent_rate(std::uint64_t now) const {
+        if (!size_ || now<last_update_ || now-last_update_>1'500'000'000ull) return 0;
+        constexpr std::int64_t window=1'000'000'000;
+        std::int64_t span=0;
+        std::size_t samples=0;
+        while (samples<size_ && span<window) {
+            span+=intervals_[(cursor_+capacity-1-samples)%capacity];
+            ++samples;
+        }
+        return span>=500'000'000 && samples>0 ? samples*1.e9/span : 0;
+    }
 private:
     std::array<std::int64_t,capacity> intervals_{};
     std::size_t size_{},cursor_{};

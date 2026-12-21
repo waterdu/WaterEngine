@@ -1,4 +1,7 @@
 #include "hud_overlay.hpp"
+#include "waterengine/ui/narration_cells.hpp"
+#include <fstream>
+#include <iostream>
 #include "waterengine/ui/frame_layout.hpp"
 
 #include <SDL3/SDL.h>
@@ -150,11 +153,14 @@ struct HudImageCache {
     static constexpr size_t max_entries = 24;
     static constexpr uint32_t max_dimension = 2048;
     struct Item {
+        std::vector<uint8_t> pixels; // keeps GDI+ scan0 alive for "text:<handle>" bitmaps
         std::unique_ptr<Gdiplus::Bitmap> bitmap;
         size_t bytes{};
         uint64_t used{};
+        uint32_t version{};
     };
     UiImageAssets assets;
+    const std::map<uint32_t, waterengine::script::TextTextureSlot>* text_textures = nullptr;
     std::map<std::string, Item, std::less<>> entries;
     std::set<std::string,std::less<>> unavailable;
     size_t bytes{}, failures{};
@@ -217,7 +223,55 @@ struct HudImageCache {
         return out;
     }
 
+    Item makeTextItem(const waterengine::script::TextTextureSlot& slot) const {
+        Item item;
+        const int w = slot.width, h = slot.height;
+        if (w <= 0 || h <= 0 || w > int(max_dimension) || h > int(max_dimension) ||
+            slot.rgba.size() < size_t(w) * size_t(h) * 4u) return item;
+        item.version = slot.version;
+        item.pixels.resize(size_t(w) * size_t(h) * 4u);
+        // LuaHost rows are RGBA (row 0 = top); GDI+ 32bpp ARGB memory is BGRA.
+        for (size_t i = 0; i < size_t(w) * size_t(h); ++i) {
+            item.pixels[i * 4 + 0] = slot.rgba[i * 4 + 2];
+            item.pixels[i * 4 + 1] = slot.rgba[i * 4 + 1];
+            item.pixels[i * 4 + 2] = slot.rgba[i * 4 + 0];
+            item.pixels[i * 4 + 3] = slot.rgba[i * 4 + 3];
+        }
+        item.bytes = item.pixels.size();
+        item.bitmap = std::make_unique<Gdiplus::Bitmap>(
+            w, h, w * 4, PixelFormat32bppARGB, item.pixels.data());
+        if (!item.bitmap || item.bitmap->GetLastStatus() != Gdiplus::Ok) {
+            item.bitmap.reset();
+            item.pixels.clear();
+            item.bytes = 0;
+        }
+        return item;
+    }
+
     Gdiplus::Bitmap* find(const std::string& id) {
+        if (const auto textHandle = waterengine::script::ui_text_texture_handle(id)) {
+            if (!text_textures) return nullptr;
+            const auto slot = text_textures->find(*textHandle);
+            if (slot == text_textures->end()) return nullptr;
+            auto p = entries.find(id);
+            if (p != entries.end() && p->second.bitmap && p->second.version == slot->second.version) {
+                p->second.used = ++stamp;
+                return p->second.bitmap.get();
+            }
+            auto item = makeTextItem(slot->second);
+            if (p != entries.end()) { bytes -= p->second.bytes; entries.erase(p); }
+            if (!item.bitmap) return nullptr;
+            while (!entries.empty() && (entries.size() >= max_entries || bytes + item.bytes > max_decoded)) {
+                const auto stale = std::min_element(entries.begin(), entries.end(),
+                    [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+                bytes -= stale->second.bytes;
+                entries.erase(stale);
+            }
+            auto* result = item.bitmap.get();
+            bytes += item.bytes;
+            entries.emplace(id, std::move(item));
+            return result;
+        }
         if (const auto p=entries.find(id); p!=entries.end()) {
             p->second.used=++stamp;
             return p->second.bitmap.get();
@@ -240,18 +294,55 @@ struct HudImageCache {
         }
         auto* result=bitmap.get();
         bytes+=usage;
-        entries.emplace(id,Item{std::move(bitmap),usage,++stamp});
+        entries.emplace(id,Item{{},std::move(bitmap),usage,++stamp,0});
         return result;
     }
 };
 
+
+struct HudNarrationFonts {
+    struct Font {
+        std::vector<char> data;
+        Gdiplus::PrivateFontCollection collection;
+        Gdiplus::FontFamily family;
+    };
+    std::map<std::string,std::unique_ptr<Font>,std::less<>> fonts;
+    const Gdiplus::FontFamily* find(std::string_view id)const{
+        const auto it=fonts.find(id);
+        return it==fonts.end()?nullptr:&it->second->family;
+    }
+};
 HudOverlay::HudOverlay() = default;
 HudOverlay::~HudOverlay() = default;
+void HudOverlay::setNarrationFonts(const UiImageAssets& assets){
+    narration_fonts_=std::make_unique<HudNarrationFonts>();
+    for(const auto& [id,p]:assets){
+        auto f=std::make_unique<HudNarrationFonts::Font>();
+        std::ifstream source(p,std::ios::binary|std::ios::ate);
+        const auto bytes=source.tellg();
+        bool ok=false;
+        if(source && bytes>=12 && bytes<=std::streamoff(16u*1024u*1024u)){
+            f->data.resize(std::size_t(bytes));
+            source.seekg(0);
+            if(source.read(f->data.data(),std::streamsize(bytes)) &&
+                  f->collection.AddMemoryFont(f->data.data(),static_cast<INT>(std::streamoff(bytes)))==Gdiplus::Ok){
+                INT found=0;
+                ok=f->collection.GetFamilyCount()==1 &&
+                   f->collection.GetFamilies(1,&f->family,&found)==Gdiplus::Ok && found==1;
+            }
+        }
+        if(ok)narration_fonts_->fonts.emplace(id,std::move(f));
+        std::cout<<"RUNNER_UI_FONT id="<<id<<" private="<<ok
+                 <<" fallback="<<(ok?"none":"system")<<'\n';
+    }
+    hasUploaded_=false;
+}
 
 void HudOverlay::setImageAssets(UiImageAssets assets) {
     if (images_ && images_->assets==assets) return;
     images_=std::make_unique<HudImageCache>();
     images_->assets=std::move(assets);
+    images_->text_textures=nullptr;
     hasUploaded_=false;
 }
 void HudOverlay::invalidateImages() {
@@ -293,7 +384,8 @@ ui::Fit fit_for(UiCommand::Fit value) {
     }
 }
 
-void drawAuthoredText(Graphics& g,const UiCommand& c,ui::Rect b,float scale,GColor color,std::string_view locale) {
+void drawAuthoredText(Graphics& g,const UiCommand& c,ui::Rect b,float scale,GColor color,
+        std::string_view locale,const FontFamily* supplied,std::size_t& narration_budget) {
     // Author supplies a language, never an arbitrary file path or font family.
     const auto matches=[&](std::string_view language) {
         return locale.size()>=language.size() &&
@@ -312,8 +404,10 @@ void drawAuthoredText(Graphics& g,const UiCommand& c,ui::Rect b,float scale,GCol
     const auto style=c.bold?FontStyleBold:FontStyleRegular;
     FontFamily requested(family);
     FontFamily regional(regional_fallback);
-    Font chosen(requested.GetLastStatus()==Ok?&requested:
-        (regional.GetLastStatus()==Ok?&regional:FontFamily::GenericSansSerif()),c.size*scale,style,UnitPixel);
+    const auto* default_family=requested.GetLastStatus()==Ok?&requested:
+        (regional.GetLastStatus()==Ok?&regional:FontFamily::GenericSansSerif());
+    Font chosen(supplied?supplied:default_family,c.size*scale,
+                supplied && !supplied->IsStyleAvailable(style)?FontStyleRegular:style,UnitPixel);
     Font fallback(FontFamily::GenericSansSerif(),c.size*scale,FontStyleRegular,UnitPixel);
     StringFormat fmt;
     fmt.SetAlignment(c.align==UiCommand::Align::center?StringAlignmentCenter:
@@ -338,7 +432,43 @@ void drawAuthoredText(Graphics& g,const UiCommand& c,ui::Rect b,float scale,GCol
     g.SetClip(box,CombineModeIntersect);
     const auto text=utf8ToWide(c.text);
     SolidBrush brush(color);
-    g.DrawString(text.c_str(),-1,chosen.GetLastStatus()==Ok?&chosen:&fallback,box,&fmt,&brush);
+    const auto* active_font=chosen.GetLastStatus()==Ok?&chosen:&fallback;
+    if(!c.vertical_text && (!c.highlight_count || !c.highlight_color)){
+        g.DrawString(text.c_str(),-1,active_font,box,&fmt,&brush);
+        g.Restore(saved);return;
+    }
+    using namespace waterengine::ui::narration;
+    const auto sequence=cells(text,std::min<std::size_t>(narration_budget,256u));
+    narration_budget-=sequence.size();
+    const auto tint=c.highlight_color.value_or(c.color);
+    const auto rgba=[](uint32_t a){return GColor(BYTE(a&255u),BYTE(a>>24),BYTE(a>>16),BYTE(a>>8));};
+    SolidBrush highlight(rgba(tint));
+    if(c.vertical_text){
+        const auto em=std::max(1.f,c.size*scale);
+        const float step=em*1.23f;
+        const auto rows=int(std::floor(b.h/step)),cols=int(std::floor(b.w/step));
+        auto layout=columns(sequence,rows,cols,int(c.highlight_count));
+        StringFormat cell;
+        cell.SetAlignment(StringAlignmentCenter);cell.SetLineAlignment(StringAlignmentCenter);
+        cell.SetFormatFlags(StringFormatFlagsNoWrap);
+        for(const auto& v:layout){
+            const RectF glyph_box(b.x+b.w-step*(v.column+1),b.y+step*v.row,step,step);
+            g.DrawString(text.data()+v.text.begin,v.text.length,active_font,glyph_box,&cell,
+                         v.highlighted && c.highlight_color?&highlight:&brush);
+        }
+    }else{
+        g.DrawString(text.c_str(),-1,active_font,box,&fmt,&brush);
+        if(const INT n=first_code_units(sequence,int(c.highlight_count));n>0){
+            CharacterRange range(0,n);
+            if(fmt.SetMeasurableCharacterRanges(1,&range)==Ok){
+                Region cover;
+                if(g.MeasureCharacterRanges(text.c_str(),INT(text.size()),active_font,box,&fmt,1,&cover)==Ok){
+                    g.SetClip(&cover,CombineModeIntersect);
+                    g.DrawString(text.c_str(),-1,active_font,box,&fmt,&highlight);
+                }
+            }
+        }
+    }
     g.Restore(saved);
 }
 } // namespace
@@ -456,6 +586,7 @@ bool HudOverlay::init(Engine& engine, const std::string& matPath) {
 }
 
 void HudOverlay::shutdown(Engine& engine) {
+    narration_fonts_.reset();
     if (quadEntity_) {
         if (scene_) scene_->remove(quadEntity_);
         engine.destroy(quadEntity_);
@@ -507,7 +638,8 @@ void HudOverlay::rebuildTexture(Engine& engine, int width, int height) {
     view_->setViewport({0, 0, uint32_t(width), uint32_t(height)});
 }
 
-void HudOverlay::update(Engine& engine, int width, int height, const HudOverlayState& state) {
+void HudOverlay::update(Engine& engine, int width, int height, const HudOverlayState& state,
+                        const std::map<uint32_t, waterengine::script::TextTextureSlot>* text_textures) {
     if (!view_ || width <= 0 || height <= 0) return;
 
     const bool resized = (width != width_ || height != height_);
@@ -519,7 +651,14 @@ void HudOverlay::update(Engine& engine, int width, int height, const HudOverlayS
     }
 
     lastState_ = state;
+    if (text_textures && !text_textures->empty() && !images_) {
+        // Projects without static ui_images still need the decoded-image cache
+        // for dynamic "text:<handle>" references.
+        images_ = std::make_unique<HudImageCache>();
+    }
+    if (images_) images_->text_textures = text_textures;
     paintAndUpload(engine);
+    if (images_) images_->text_textures = nullptr;
     hasUploaded_ = true;
 }
 
@@ -536,6 +675,10 @@ void HudOverlay::paintAndUpload(Engine& engine) {
     g.ScaleTransform(REAL(raster_width_) / width_, REAL(raster_height_) / height_);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    if(lastState_.cinema_black){
+        SolidBrush black(GColor(lastState_.cinema_black,0,0,0));
+        g.FillRectangle(&black,0.f,0.f,REAL(width_),REAL(height_));
+    }
 
     const SafeAreaInsets safe = computeSafeArea(width_, height_);
     const float s = computeScale(width_, height_);
@@ -778,6 +921,7 @@ void HudOverlay::paintAndUpload(Engine& engine) {
             return GColor(color.GetA(),std::clamp(int(color.GetR())+step,0,255),
                 std::clamp(int(color.GetG())+step,0,255),std::clamp(int(color.GetB())+step,0,255));
         };
+        std::size_t narration_budget=2048;
         for (const auto& c:lastState_.authored_ui.commands) {
             const auto [b,band]=layout.resolve(ui::authored_placement(c));
             const auto clipped=ui::intersection(b,band);
@@ -861,8 +1005,55 @@ void HudOverlay::paintAndUpload(Engine& engine) {
                     fillGradientBar(g,x,y,w,h,c.radius*k,base,col(*c.to));
                     if (edge.GetA()>0) fillRoundedRect(g,x,y,w,h,c.radius*k,GColor(0,0,0,0),edge,(focused?2.7f:1.4f)*k);
                 } else fillRoundedRect(g,x,y,w,h,c.radius*k,base,edge,(focused?2.7f:1.4f)*k);
+            } else if (c.kind==UiCommand::Kind::polyline) {
+                const auto stroke=col(c.color);
+                const REAL width=std::max(0.5f,c.line_width*k);
+                std::vector<PointF> pts;
+                pts.reserve(c.points.size());
+                for(const auto& p:c.points) pts.emplace_back(x+p.x*w,y+p.y*h);
+                if(pts.size()>=2) {
+                    if(c.closed && c.fill_color) {
+                        SolidBrush fill(col(*c.fill_color));
+                        g.FillPolygon(&fill,pts.data(),static_cast<INT>(pts.size()));
+                    }
+                    Pen pen(stroke,width);
+                    pen.SetLineJoin(LineJoinRound);
+                    pen.SetStartCap(LineCapRound);
+                    pen.SetEndCap(LineCapRound);
+                    if(c.closed) g.DrawPolygon(&pen,pts.data(),static_cast<INT>(pts.size()));
+                    else g.DrawLines(&pen,pts.data(),static_cast<INT>(pts.size()));
+                }
+            } else if (c.kind==UiCommand::Kind::circle) {
+                const auto stroke=col(c.color);
+                const REAL width=std::max(0.5f,c.line_width*k);
+                const bool full=c.end_deg-c.start_deg>=359.999f;
+                if(c.fill_color) {
+                    SolidBrush fill(col(*c.fill_color));
+                    if(full) g.FillEllipse(&fill,x,y,w,h);
+                    else g.FillPie(&fill,x,y,w,h,c.start_deg,c.end_deg-c.start_deg);
+                }
+                Pen pen(stroke,width);
+                pen.SetLineJoin(LineJoinRound);
+                pen.SetStartCap(LineCapRound);
+                pen.SetEndCap(LineCapRound);
+                if(full) g.DrawEllipse(&pen,x,y,w,h);
+                else g.DrawArc(&pen,x,y,w,h,c.start_deg,c.end_deg-c.start_deg);
+            } else if (c.kind==UiCommand::Kind::polygon) {
+                std::vector<PointF> pts;
+                pts.reserve(c.points.size());
+                for(const auto& p:c.points) pts.emplace_back(x+p.x*w,y+p.y*h);
+                if(pts.size()>=3) {
+                    SolidBrush fill(col(c.fill_color.value_or(c.color)));
+                    g.FillPolygon(&fill,pts.data(),static_cast<INT>(pts.size()));
+                    if(c.stroke) {
+                        Pen pen(col(*c.stroke),std::max(0.5f,c.line_width*k));
+                        pen.SetLineJoin(LineJoinRound);
+                        g.DrawPolygon(&pen,pts.data(),static_cast<INT>(pts.size()));
+                    }
+                }
             } else {
-                drawAuthoredText(g,c,b,k,col(c.color),lastState_.authored_ui.locale);
+                drawAuthoredText(g,c,b,k,col(c.color),lastState_.authored_ui.locale,
+                    narration_fonts_?narration_fonts_->find(c.font_asset):nullptr,narration_budget);
             }
             g.Restore(saved);
         }

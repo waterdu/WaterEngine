@@ -140,6 +140,8 @@ struct VfxDrawItem {
     float normalized_age = 0.0f;
     // Optional explicit mesh orientation; zero vector keeps legacy Euler transforms.
     float rotation_xyzw[4]{};
+    float soft_depth_m{}; // desktop, zero preserves normal composition
+    bool main_view_only{}; // private renderer route; existing draws also occupy auxiliary views
 };
 
 struct VfxEvalStats {

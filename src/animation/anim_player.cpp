@@ -1,5 +1,6 @@
 #include "waterengine/animation/anim_player.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -62,6 +63,20 @@ std::optional<AnimPlayer> AnimPlayer::create(
     const auto ord = base_skel->traversal_order();
     player.order_.assign(ord.begin(), ord.end());
     player.clips_ = std::move(clips);
+    for (const auto& clip : player.clips_) {
+        for (const auto& track : clip.morph_tracks) {
+            if (track.node >= n || track.times.empty() || track.values.empty() ||
+                track.values.size()%track.times.size()) return std::nullopt;
+            float previous=-1;
+            for (float time : track.times) {
+                if (!(time>=0 && time>previous && time<=clip.duration_seconds)) return std::nullopt;
+                previous=time;
+            }
+            for (float value : track.values) if (!std::isfinite(value)) return std::nullopt;
+            player.scratch_morph_.resize(std::max(player.scratch_morph_.size(),
+                                                  track.values.size()/track.times.size()));
+        }
+    }
     player.scratch_local_a_.resize(n);
     player.scratch_local_b_.resize(n);
     player.scratch_model_a_.resize(n);
@@ -82,10 +97,42 @@ std::optional<AnimPlayer> AnimPlayer::from_glb(const GlbAsset& asset) {
         for (const auto& anim : asset.animations) {
             auto skel = Skeleton::create(asset.bones, anim.duration_seconds, anim.tracks);
             if (!skel) return std::nullopt;
-            clips.push_back(AnimClip{anim.name, std::move(*skel), anim.duration_seconds, Playback::Loop});
+            clips.push_back(AnimClip{anim.name, std::move(*skel), anim.duration_seconds,
+                                     Playback::Loop, anim.morph_tracks});
         }
     }
     return create(asset.bones, std::move(clips));
+}
+
+bool AnimPlayer::evaluate_morph(const AnimQuery& q, std::size_t node,
+        std::span<const float> defaults, std::span<float> output) noexcept {
+    if (node >= bone_count() || defaults.empty() || defaults.size()!=output.size()) return false;
+    auto resolve = [&](std::size_t index, double seconds, Playback mode, std::span<float> out) {
+        const auto* c=clip(index);
+        if (!c) return false;
+        const auto t=clip_time(seconds,c->duration_seconds,mode);
+        if (!t) return false;
+        for (const auto& track:c->morph_tracks)
+            if (track.node==node) return track.sample(*t,out);
+        if (defaults.data()!=out.data()) std::copy(defaults.begin(),defaults.end(),out.begin());
+        return true;
+    };
+    if (!q.blending) return resolve(q.current_clip,q.current_seconds,q.current_playback,output);
+    if (!(q.blend_alpha>=0 && q.blend_alpha<=1) ||
+        (!q.bone_weights.empty() && q.bone_weights.size()!=bone_count())) return false;
+    const float weight=q.bone_weights.empty()?1.f:q.bone_weights[node];
+    if (!(weight>=0 && weight<=1)) return false;
+    if (output.size()>scratch_morph_.size()) {
+        // No keyed track can be this wide. Both clips must fall back to defaults.
+        return resolve(q.previous_clip,q.previous_seconds,q.previous_playback,output)
+            && resolve(q.current_clip,q.current_seconds,q.current_playback,output);
+    }
+    auto prev=std::span<float>(scratch_morph_).first(output.size());
+    if (!resolve(q.previous_clip,q.previous_seconds,q.previous_playback,prev) ||
+        !resolve(q.current_clip,q.current_seconds,q.current_playback,output)) return false;
+    for (std::size_t i=0;i<output.size();++i)
+        output[i]=std::lerp(prev[i],output[i],q.blend_alpha*weight);
+    return true;
 }
 
 bool AnimPlayer::evaluate(

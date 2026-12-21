@@ -207,6 +207,149 @@ int main() {
         std::remove(altPath.c_str());
     }
 
+    // 3d. Adaptive music layers: synchronized looping named WAVs + crossfade.
+    {
+        const std::string basePath = "we_s1_test_layer_base.wav";
+        const std::string battlePath = "we_s1_test_layer_battle.wav";
+        std::vector<int16_t> baseSamples(480, int16_t(16384));   // +0.5
+        std::vector<int16_t> battleSamples(480, int16_t(8192));  // +0.25
+        if (!write_pcm16_wav(basePath, 48000, 1, baseSamples) ||
+            !write_pcm16_wav(battlePath, 48000, 1, battleSamples)) {
+            std::cerr << "failed to write layer wavs\n";
+            return 1;
+        }
+        desktop::AudioPlayer layers;
+        if (!layers.init(true) || !layers.load_named_wav("music.base", basePath) ||
+            !layers.load_named_wav("music.battle", battlePath) || !layers.has_named("music.base")) {
+            std::cerr << "layer player setup failed\n";
+            return 1;
+        }
+        layers.set_volumes(1.0f, 1.0f, 1.0f);
+        layers.set_bgm_playing(false);
+        if (!layers.set_music_layers({{"music.base", 1.0f}, {"music.battle", 0.0f}}, 0) ||
+            layers.active_layer_count() != 1 || !near(layers.layer_gain("music.base"), 1.0f)) {
+            std::cerr << "initial layer state mismatch\n";
+            return 1;
+        }
+        float layerBuf[16]{};
+        if (layers.render_mix_samples(layerBuf, 16) != 16 || !near(layerBuf[4], std::tanh(0.5f), 0.03f)) {
+            std::cerr << "base layer render mismatch: " << layerBuf[4] << "\n";
+            return 1;
+        }
+        // Crossfade base -> battle over 20 ms = 960 samples.
+        if (!layers.set_music_layers({{"music.battle", 1.0f}}, 20)) {
+            std::cerr << "layer crossfade setup failed\n";
+            return 1;
+        }
+        float fadeBuf[960]{};
+        if (layers.render_mix_samples(fadeBuf, 960) != 960 ||
+            layers.active_layer_count() != 1 || !near(layers.layer_gain("music.battle"), 1.0f, 0.01f) ||
+            layers.layer_gain("music.base") > 0.01f) {
+            std::cerr << "layer crossfade did not converge: battle=" << layers.layer_gain("music.battle")
+                      << " base=" << layers.layer_gain("music.base") << " count=" << layers.active_layer_count() << "\n";
+            return 1;
+        }
+        float battleBuf[16]{};
+        if (layers.render_mix_samples(battleBuf, 16) != 16 || !near(battleBuf[4], std::tanh(0.25f), 0.03f)) {
+            std::cerr << "battle layer render mismatch: " << battleBuf[4] << "\n";
+            return 1;
+        }
+        if (!layers.set_music_layers({}, 0) || layers.active_layer_count() != 0) {
+            std::cerr << "layer clear failed\n";
+            return 1;
+        }
+        std::remove(basePath.c_str());
+        std::remove(battlePath.c_str());
+    }
+
+    // 3e. Beat-synced music state machine + stinger ducking (E7).
+    {
+        const std::string basePath = "we_e7_test_base.wav";
+        const std::string battlePath = "we_e7_test_battle.wav";
+        const std::string stingerPath = "we_e7_test_stinger.wav";
+        if (!write_pcm16_wav(basePath, 48000, 1, std::vector<int16_t>(480, int16_t(16384))) ||
+            !write_pcm16_wav(battlePath, 48000, 1, std::vector<int16_t>(480, int16_t(16384))) ||
+            !write_pcm16_wav(stingerPath, 48000, 1, std::vector<int16_t>(480, int16_t(16384)))) {
+            std::cerr << "failed to write E7 wavs\n";
+            return 1;
+        }
+        desktop::AudioPlayer md;
+        if (!md.init(true) || !md.load_named_wav("music.base", basePath) ||
+            !md.load_named_wav("music.battle", battlePath) ||
+            !md.load_named_wav("stinger.win", stingerPath)) {
+            std::cerr << "E7 player setup failed\n";
+            return 1;
+        }
+        md.set_volumes(1.0f, 1.0f, 1.0f);
+        md.set_bgm_playing(false);
+        md.music_director().set_grid(120.0, 4, 48000);
+        if (!md.define_music_state("calm", {{"music.base", 1.0f}}, 0) ||
+            !md.define_music_state("battle", {{"music.battle", 1.0f}}, 80) ||
+            md.define_music_state("bad", {{"music.base", 2.0f}}, 0)) {
+            std::cerr << "E7 state definitions unexpected result\n";
+            return 1;
+        }
+        if (!md.set_music_state("calm", waterengine::audio::MusicQuantize::Immediate)) {
+            std::cerr << "E7 calm state rejected\n";
+            return 1;
+        }
+        float b[16]{};
+        if (md.render_mix_samples(b, 16) != 16 || !near(md.layer_gain("music.base"), 1.0f, 0.01f) ||
+            !near(b[4], std::tanh(0.5f), 0.03f)) {
+            std::cerr << "E7 immediate calm state failed\n";
+            return 1;
+        }
+        // Request battle on the next beat (boundary at sample 24000).
+        if (!md.set_music_state("battle", waterengine::audio::MusicQuantize::Beat)) {
+            std::cerr << "E7 battle state rejected\n";
+            return 1;
+        }
+        std::vector<float> chunk(23984);
+        if (md.render_mix_samples(chunk.data(), chunk.size()) != chunk.size() ||
+            !near(md.layer_gain("music.base"), 1.0f, 0.01f) ||
+            md.layer_gain("music.battle") > 0.01f) {
+            std::cerr << "E7 switched before beat boundary\n";
+            return 1;
+        }
+        chunk.assign(16, 0.0f);
+        if (md.render_mix_samples(chunk.data(), chunk.size()) != chunk.size() ||
+            md.layer_gain("music.battle") <= 0.0f) {
+            std::cerr << "E7 beat-quantized state did not start crossfade at boundary\n";
+            return 1;
+        }
+        chunk.assign(3840, 0.0f);
+        if (md.render_mix_samples(chunk.data(), chunk.size()) != chunk.size() ||
+            !near(md.layer_gain("music.battle"), 1.0f, 0.01f) ||
+            md.layer_gain("music.base") > 0.01f) {
+            std::cerr << "E7 battle crossfade did not converge\n";
+            return 1;
+        }
+        // Immediate stinger: one-shot clip plays on SFX and ducks music buses.
+        if (!md.trigger_music_stinger("stinger.win", 0.5f, 50,
+                                      waterengine::audio::MusicQuantize::Immediate)) {
+            std::cerr << "E7 stinger rejected\n";
+            return 1;
+        }
+        float sting[16]{};
+        if (md.render_mix_samples(sting, 16) != 16) {
+            std::cerr << "E7 stinger render failed\n";
+            return 1;
+        }
+        if (!(md.music_duck_gain() < 0.85f && md.music_duck_gain() > 0.4f)) {
+            std::cerr << "E7 duck gain not applied: " << md.music_duck_gain() << "\n";
+            return 1;
+        }
+        chunk.assign(4800, 0.0f);
+        (void)md.render_mix_samples(chunk.data(), chunk.size());
+        if (md.music_duck_gain() < 0.92f) {
+            std::cerr << "E7 duck gain did not release: " << md.music_duck_gain() << "\n";
+            return 1;
+        }
+        std::remove(basePath.c_str());
+        std::remove(battlePath.c_str());
+        std::remove(stingerPath.c_str());
+    }
+
     // 4. Test concurrent SFX + BGM mixing, volume clamping, and rollback dedup.
     player.set_volumes(0.8f, 0.5f, 0.5f); // master=0.8, sfx=0.4, bgm=0.4
     player.trigger({10u, 1u, waterengine::audio::AudioCueId::CastSlash}, 1.0f);

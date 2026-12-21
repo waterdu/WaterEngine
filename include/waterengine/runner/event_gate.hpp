@@ -9,6 +9,12 @@
 
 namespace waterengine::runner {
 
+// Authoritative gameplay remains tick-gated even when an explicitly local
+// presentation countdown admits its separate Lua audio cues.
+constexpr bool presentation_lua_audio_allowed(bool tick_advanced,bool paused,bool offline_intro_locked) noexcept {
+    return !paused && (tick_advanced || offline_intro_locked);
+}
+
 // For legacy/project-driven presentation only. A rollback rewinds poses, but a
 // repeated authoritative step must not retrigger already submitted side effects.
 class PresentationStepClock {

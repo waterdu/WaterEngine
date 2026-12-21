@@ -1,0 +1,66 @@
+material {
+    name : PaintedWorldCards,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    culling : none,
+    doubleSided : true,
+    requires : [uv0,color],
+    variantFilter : [skinning,shadowReceiver,vsm],
+    parameters : [{type : sampler2d, name : artwork},
+                  {type : float3, name : airColor},
+                  {type : float3, name : horizonColor},
+                  {type : float, name : horizonDistanceM},
+                  {type : float, name : horizonMix},
+                  {type : float3, name : nightColor},
+                  {type : float, name : nightMix},
+    {type : sampler2d,name : styleField},{type : float,name : styleEnabled},{type : float4,name : styleAtlas}]
+}
+fragment {
+    #include "style_front_field.glsl"
+    float baseNoise(vec3 w){
+        return sin(w.x*.052+sin(w.z*.043))*sin(w.x*.029-w.z*.017);
+    }
+    void material(inout MaterialInputs m){
+        prepareMaterial(m);
+        vec4 f=getColor();
+        vec4 a=texture(materialParams_artwork,getUV0());
+        highp vec3 position=getWorldPosition()+getWorldOffset().xyz;
+        highp float edgeGlow=0.;
+        highp vec3 air=materialParams.airColor;
+        highp float washLimit=.94;
+        if(materialParams.styleEnabled>.5){
+            WeStyleWeight fStyle=weStyleAt(position);
+            highp vec4 atlas=materialParams.styleAtlas;
+            highp vec2 tiled=getUV0()*atlas.xy;
+            highp vec2 cell=floor(tiled), local=fract(tiled);
+            highp float art=cell.y*atlas.x+cell.x-atlas.w*atlas.z;
+            highp vec4 ink=vec4(0.);
+            for(int i=0;i<4;++i)if(fStyle.w[i]>.00001){
+                highp float id=art+float(i)*atlas.z;
+                highp vec2 coord=(vec2(mod(id,atlas.x),floor(id/atlas.x))+local)/atlas.xy;
+                highp vec4 layerInk=texture(materialParams_artwork,coord);
+                ink+=fStyle.w[i]*vec4(layerInk.rgb*layerInk.a,layerInk.a);
+            }
+            a=vec4(ink.rgb/max(.00001,ink.a),ink.a);
+            highp vec3 pigment=weStylePalette(fStyle,1);
+            // Keep painted tone; don't let fixed W32 haze bleach the new pigment.
+            air=mix(air,pigment,.61);
+            washLimit=.67;
+            a.rgb*=.79+.25*pigment;
+            edgeGlow=fStyle.edge;
+        }
+        float inv=1.0+0.19*baseNoise(position);
+        // Per-vertex COLOR: x=opacity, y=near-distance wash, z=foot ramp
+        // (negative disables), w=camera distance in metres.
+        float foot=f.z<0.0?1.0:smoothstep(0.0,1.0,clamp(f.z*inv,0.0,1.0));
+        float alpha=a.a*clamp(f.x,0.0,1.0)*foot;
+        vec3 color=mix(a.rgb,air,clamp(f.y,0.0,washLimit));
+        float hz=clamp((1.0-exp(-f.w/max(1.0,materialParams.horizonDistanceM)))*
+                       clamp(materialParams.horizonMix,0.0,1.0),0.0,1.0);
+        color=mix(color,materialParams.horizonColor,hz);
+        color=mix(color,color*materialParams.nightColor,clamp(materialParams.nightMix,0.0,1.0));
+        if(materialParams.styleEnabled>.5)color+=edgeGlow*vec3(.32,.24,.15);
+        m.baseColor=vec4(color*alpha,alpha);
+    }
+}

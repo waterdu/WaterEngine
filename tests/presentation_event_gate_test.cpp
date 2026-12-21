@@ -24,5 +24,11 @@ int main() {
         clock.observe(true,1,9,8).advanced || !clock.observe(true,1,9,11).advanced) return 8;
     if (!clock.observe(true,1,10,0).advanced || !clock.observe(false,1,10,0).advanced ||
         !clock.observe(false,1,10,0).advanced || !clock.observe(true,1,10,0).advanced) return 9;
-    std::cout << "CONFIRMED_PRESENTATION_OK duplicate speculative rewind stale round generation\n";
+    using waterengine::runner::presentation_lua_audio_allowed;
+    if (!presentation_lua_audio_allowed(false,false,true) ||
+        !presentation_lua_audio_allowed(true,false,false) ||
+        presentation_lua_audio_allowed(false,false,false) ||
+        presentation_lua_audio_allowed(false,true,true) ||
+        presentation_lua_audio_allowed(true,true,false)) return 10;
+    std::cout << "CONFIRMED_PRESENTATION_OK duplicate speculative rewind stale round generation local-intro-audio-gate\n";
 }

@@ -19,6 +19,7 @@ struct AnimClip {
     Skeleton skeleton;
     double duration_seconds{0.0};
     Playback default_playback{Playback::Loop};
+    std::vector<MorphTrack> morph_tracks{};
 };
 
 // Stateless, rollback-safe animation evaluation query.
@@ -63,6 +64,10 @@ public:
         std::span<LocalPose> out_local,
         std::span<Affine3x4> out_model) noexcept;
 
+    // Use the same query as evaluate. Unkeyed clips use caller-supplied node/mesh defaults.
+    [[nodiscard]] bool evaluate_morph(const AnimQuery& query, std::size_t node,
+        std::span<const float> defaults, std::span<float> output) noexcept;
+
     // Evaluates directly into tightly packed column-major 4x4 skinning matrices
     // (16 floats per joint). Zero dynamic allocations.
     [[nodiscard]] bool evaluate_skin_mat4(
@@ -77,6 +82,7 @@ private:
     std::vector<int> parents_;
     std::vector<int> order_;
     std::vector<AnimClip> clips_;
+    std::vector<float> scratch_morph_;
 
     // Pre-allocated scratch buffers for zero-allocation hot-path evaluation.
     std::vector<LocalPose> scratch_local_a_;

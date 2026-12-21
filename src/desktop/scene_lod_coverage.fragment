@@ -1,0 +1,12 @@
+        // Shared screen-space rank; the signed threshold gives disjoint masks
+        // in the color, depth, and shadow passes. This is not transparency.
+        uvec2 q = uvec2(gl_FragCoord.xy) & uvec2(7u);
+        uint rank = 0u;
+        for (uint bit = 0u; bit < 3u; ++bit) {
+            uint x = (q.x >> bit) & 1u;
+            uint y = (q.y >> bit) & 1u;
+            rank |= ((x ^ y) * 2u + y) << (4u - 2u * bit);
+        }
+        uint cutoff = uint(floor(abs(tint.w) * 64.0 + 0.5));
+        float coverage = ((rank < cutoff) == (tint.w > 0.0)) ? 1.0 : 0.0;
+        material.baseColor = vec4(cel + materialParams.rimColor * rim, coverage);

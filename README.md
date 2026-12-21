@@ -1,5 +1,7 @@
 # WaterEngine
 
+**Documentation:** [Get started (中文)](docs/GETTING_STARTED.md) · [Public API (中文)](docs/PUBLIC_API.md) · [Lua starter project](templates/lua-game/game.json)
+
 <p align="center">
   <em>"Be water, my friend." — Bruce Lee</em>
 </p>
@@ -17,51 +19,47 @@
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
 </p>
 
-**WaterEngine** is a lightweight **four-language game engine foundation built for AI Vibe Coding**. The desktop Runner targets Windows x64; Android ARM64 is a separate preview.
+**WaterEngine** is a game engine foundation for **AI-assisted, text-first game development (Vibe Coding)**. Its desktop workflow is Windows-first; [Android arm64 packages](android/ANDROID_PLAYER.md) have a separate preview scope.
 
-AI can write code in seconds, but the rest of the feedback loop can still drag: **compilation, configuration an agent must learn to read, mistakes that only appear in play, and several AI windows touching the same scene or build directory.**
+A Lua script or JSON change is easy to inspect in a diff. You can check the script offline, then run a short headless replay or open the playable scene when you need to judge the result. Separate worktrees and build directories help agents work in parallel; shared contracts and files still need coordination.
 
-WaterEngine was built around these pain points: **C++20 for simulation and rendering, Lua 5.4 + LuaLS for gameplay iteration and offline checks, and Python for Blender asset automation.** The goal is for developers and multiple AIs to collaborate as smoothly as flowing water.
+The [MIT-licensed core](LICENSE) uses C++20, Lua 5.4 with LuaLS definitions, the Filament renderer and offline tools including Blender/Python. The [Public API](docs/PUBLIC_API.md) lists supported author-facing surfaces; when working from a binary, use its own `--help` and `--build-info` to confirm what that build supports.
 
-> The engine code is under the **MIT license**. This source preview includes the core, desktop rendering, Lua host, optional offline Blender tools and test framework. It does not ship a proprietary game, a network provider, or platform SDKs.
+---
+
+## Visual showcase
+
+Explore the Windows [3D Studio showcase](docs/STUDIO_3D_PROFILE.md) using its included procedural materials and authored lighting. Offline path tracing is not included in this Windows Runner package.
 
 ---
 
 ## 1. Core design principles (built for AI Vibe Coding)
 
-Traditional engines are designed around "a human engineer clicking the mouse in a heavy visual editor." WaterEngine is designed around **"a developer directing multiple AIs to iterate fast + automatic verification."** Every trade-off follows these 4 priority levels:
+WaterEngine is designed around **a developer directing AI-assisted work, with small reviewable changes and repeatable checks**. Four priorities guide its design:
 
 | Priority | Principle | Core goal |
 |---|---|---|
-| **1** | **Low AI development cost** | Compress context, avoid repeated compilation and blind rework, reduce token and high-tier model consumption. |
-| **2** | **Fast developer verification** | Open a playable build at any time, tweak parameters and feel instantly, shorten the feedback loop. |
-| **3** | **AI self-verification** | Use headless simulation, automated battles, screenshots, and recordings so AI can complete regression testing and result checks on its own. |
-| **4** | **Multi-AI parallel development** | Separate module ownership and build directories; review shared contracts before integrating. |
+| **1** | **Low AI development cost** | Limit context and rework by making authoring contracts and small tests easy to find. |
+| **2** | **Fast developer verification** | Keep a playable project and a short path from edited parameters to a result the developer can judge. |
+| **3** | **AI self-verification** | Use offline checks, headless simulation and replay as technical evidence; use captures and human review for the visual result. |
+| **4** | **Multi-AI parallel development** | Split domains and build directories; agree on shared contracts and review integrations. |
 
 ---
 
-## 2. Why is AI Vibe Coding painful in traditional engines? (Hardcore four-engine comparison)
+## 2. AI-assisted workflows across four engines
 
-### 1. Pain points and experience comparison
+### 1. Authoring and verification
 
 | Dimension | **WaterEngine** | Unity | Godot | Unreal Engine |
 |---|---|---|---|---|
-| **AI Vibe Coding workflow** | Lua/JSON/text-first, generated API declarations and offline checks. | C# and text serialization are available; many authors configure assets through the Inspector. | GDScript and text scenes work well in a code-first workflow. | C++ is text-based; Blueprint assets use the editor's own workflows. |
-| **Parallel work** | Plain-text contracts and separate build directories reduce overlap; shared changes still need coordination. | Use separate checkouts and divide ownership of scene/prefab edits. | Text scenes can be diffed; changes to the same scene still need coordination. | Divide ownership of binary assets and use source control. |
-| **Mobile workflow** | ARM64 Android preview; measure package size, memory and frame time on devices. | Mobile tooling; results depend on project and settings. | Mobile exports; results depend on the rendering path and content. | Mobile renderer and device profiles; results depend on project and settings. |
-| **Rendering and networking** | Filament PBR and toon materials; public transport/provider contracts, not a bundled network stack. | Engine rendering and separately chosen network packages. | Engine rendering and multiplayer APIs. | Engine rendering and networking/replication tools. |
+| **Authoring** | Lua gameplay, JSON authoring data and GLB assets | C# with Inspector, scenes and prefabs | Scenes and scripts such as GDScript or C# | Blueprints, C++ and editor assets |
+| **Parallel editing** | Review Lua/JSON changes in text; agree on shared files and contracts | Coordinate edits to shared scenes and prefabs | Coordinate shared scene/resource edits | Coordinate Blueprint, level and other asset ownership |
+| **Feedback** | Offline LuaLS, core CTest, headless logic/replay, separate visual captures | Use the project’s script, editor and test workflow | Use the project’s scene, script and test workflow | Use the project’s Blueprint, native build and automation workflow |
+| **Platform and graphics** | Windows desktop profile; Android arm64 preview is separate | Depends on the chosen project, renderer and target | Depends on the chosen project, renderer and target | Depends on the chosen project, renderer and target |
 
-### 2. Feedback-loop examples and measured verification
+### 2. Comparing turnaround honestly
 
-> The worst thing in AI Vibe Coding is not that AI writes code slowly, but that **"AI finishes the code in 3 seconds, then waits 1 minute for the engine to compile/start/enter the scene, discovers a typo, and does it all again."**
-
-| Workflow | WaterEngine behavior | Comparable approach elsewhere |
-|---|---|---|
-| Edit gameplay and validate | Generated Lua declarations, LuaLS and focused CTest | Use each engine's own script or native build tooling and match the workload |
-| Render a scene or effect | Desktop samples can verify selected render paths | Compare the same scene, output size and measured startup conditions |
-| Check deterministic movement | Replay fixed-step inputs and compare recorded results | Use equally scoped recorded inputs and output checks |
-
-**Checked on one Windows x64 machine:** the audited core build passed **88/88 CTest tests** (2.21 s); the desktop + Lua build passed **111/111** (15.54 s), and the supplied Lua template ran for three headless ticks. These are test-run timings, excluding compilation, not startup, device performance or an apples-to-apples ranking of engines.
+A Lua syntax check, a cold engine launch, a visual capture and a packaged build measure different things. For a reproducible comparison, report the engine versions and hardware, use the same task and workload, separate warm and cold trials, and publish the command and raw results. This README makes no cross-engine speed, rendering, mobile thermal or networking ranking.
 
 ---
 
@@ -71,65 +69,52 @@ Many people find "4 languages" complicated, but it is the opposite: **let each l
 
 | Language | What is it for? | Why is it irreplaceable? |
 |---|---|---|
-| **C++20** | Engine foundation (rendering, simulation, geometry, platform APIs) | Native control over memory, resource lifetime and fixed-step simulation; no blanket performance guarantee. |
-| **Lua 5.4 (+ LuaLS)** | Runtime gameplay, UI/guide flow and numeric orchestration | Small author-facing surface, generated declarations and offline diagnostics; hot reload is development-only where the host enables it. |
-| **Python** | **Only the offline bridge to Blender** (never enters the game runtime) | Blender is the open-source 3D creation standard, and its native scripting language is Python. Use Python to export models as `.glb` and check bone/weight budgets automatically; AI can validate art assets with one command. |
-| **Filament Mat / GLSL** | 3D materials and cartoon rendering (Toon / outline / HUD) | Offline material compilation where supported; Android and desktop scenes are not guaranteed to look identical. |
+| **C++20** | Core simulation, rendering integration, networking contracts and platform adapters | Typed native interfaces and a deterministic core that can be tested without a renderer. |
+| **Lua 5.4 (+ LuaLS)** | Gameplay, UI and sequencing | Frequent gameplay edits stay outside native builds; generated API declarations let LuaLS flag covered mistakes before play. |
+| **Python** | Offline asset and validation tools, including Blender export | Automates batch export, GLB checks and other authoring steps; not needed by the game runtime. |
+| **Filament Mat / GLSL** | Rendering materials and passes, including desktop PBR and Toon | Compiled materials are built for supported backends. Output and costs still need platform-specific validation. |
 
 ### Why choose this scripting language?
 
-When choosing a scripting language for a C++ mobile game, three questions **directly determine whether making games with AI is pleasant and whether players get smooth performance**:
-
-1. **Why is "seconds from code change to visible result" a matter of life and death?**
-   - A small edit may still trigger a compile, reload or scene startup depending on the engine. WaterEngine keeps frequent gameplay edits in Lua; use the development host's opt-in reload or restart the sample when that host does not reload. C++ changes still require recompilation.
-2. **Why insist on "error prevention (static type checking)"? What happens without it?**
-   - A typo like `health` → `heath` or passing the wrong type can surface only when the player reaches that skill. **LuaLS and generated declarations catch many such mistakes offline**; runtime tests still cover dynamic behavior.
-3. **The art assets are already several gigabytes—why does "large script engine size" matter to developers and players?**
-   - **It matters a lot!** "Runtime size" here is not compared with the later gigabyte-sized hot-update art packs; it directly affects three things:
-     - **First download:** splitting authored content and optional development tooling from the player reduces what has to be shipped.
-     - **Memory and cold start:** track what actually loads on representative phones; offline converters do not need to ship with the player.
-     - **Frame time:** Lua and other runtimes can have GC cost. Measure worst frames and memory on representative gameplay, not only binary size.
+1. **A quick feedback loop.** Most gameplay changes can be checked before rebuilding C++. The script host has a staged, frame-boundary replacement mechanism for development hosts that explicitly invoke it; the ordinary public Runner does not promise reload-on-save.
+2. **Catch some mistakes before play.** LuaLS uses the generated [API declarations](docs/LUA_API_SIGNATURES.md) to flag cases such as unknown fields and incorrect argument types. It does not verify gameplay or eliminate runtime errors.
+3. **Keep the script host focused.** Shipping and device costs depend on the build, assets, allocation patterns and hardware. Lua still has garbage collection. Package size, peak memory and frame-time tails are metrics to measure, not guarantees of the language choice.
 
 ### Mobile game language comparison (scripting languages and native/engine languages)
 
-WaterEngine does not choose "one scripting language over another"; it puts a **native high-performance layer** and an **upper gameplay-authoring layer** in the same engine. The table compares C++, C#, Python, JavaScript/TypeScript, Lua/Luau, GDScript/Blueprints and other languages and workflows side by side. Lua is WaterEngine's gameplay scripting layer, C++ is the low-level executor, and Python is only an offline asset tool.
+Compare each tool in its intended role rather than treating authoring languages, native languages and editor workflows as one axis.
 
-| Language / approach | Which layer? | How fast is one-line change to result? | Can it catch AI typos early? | Runtime cost and mobile friendliness | Is it handy with C++? | Overall recommendation |
-|---|---|---|---|---|---|---|
-| **C++20** | Simulation, rendering and platform adaptation | Requires compilation | Compile-time checks | No VM required for native code; cost depends on implementation | Native | ⭐⭐⭐⭐⭐ foundation; ⭐⭐ frequent gameplay edits |
-| **Lua 5.4 (+ LuaLS)** | Gameplay, UI and numeric orchestration | No C++ rebuild for Lua edits; dev reload when enabled | LuaLS checks annotated interfaces | Small embedded runtime; includes GC | Straightforward C API | ⭐⭐⭐⭐⭐ gameplay-layer choice here |
-| **Luau** | Alternative gameplay scripting | Depends on host | Gradual typing | Depends on host and workload | Requires embedding/integration | ⭐⭐⭐⭐⭐ where the host already uses it |
-| **C# + .NET** | Gameplay and tooling in engines such as Unity | Compile/reload behavior depends on tooling | Strong static typing | Managed runtime; profile GC and packaging | Via bindings | ⭐⭐⭐ |
-| **Python** | **Offline tooling in WaterEngine** (Blender pipeline) | Run offline batches | Optional types | Not shipped with the WaterEngine player | via offline tools | ⭐⭐ runtime here; ⭐⭐⭐⭐⭐ Blender tools |
-| **JS / TS + QuickJS, etc.** | Embedded scripting or web front end | Depends on host/toolchain | TypeScript and checked JavaScript workflows can help | Depends on chosen runtime | Requires bindings | ⭐⭐⭐⭐ |
-| **GDScript / Blueprints and other engine-native languages** | Gameplay scripting or visual scripting inside a specific engine | Fast inside the editor | Limited; visual graphs are hard to text-diff | Depends on the engine | Coupled to its own engine | ⭐⭐⭐ |
-| **AngelScript and other embedded scripts** | Game script layer | Faster | Yes | Light | Handy | ⭐⭐⭐⭐ |
+| Language or workflow | Typical role | Fit in WaterEngine |
+|---|---|---|
+| **C++20** | Typed native engine implementation | Core, runtime host and platform integration |
+| **Lua / LuaLS** | Embedded scripting with offline tooling | Gameplay and UI contracts |
+| **Luau / AngelScript** | Alternative embedded scripting or typing models | Different design choices; not interchangeable with the Lua 5.4 API |
+| **C# / .NET** | Application and game scripting with managed tooling | Useful elsewhere; not required to write WaterEngine gameplay |
+| **Python** | Asset automation and batch tooling | Offline authoring; no in-game interpreter requirement |
+| **JS / TS** | Browser or embedded scripting, depending on the host | Not a supported substitute for the Lua gameplay host |
+| **GDScript / Blueprints** | Authoring integrated with their respective engines | Different integration models, not a performance comparison |
 
-**Why does WaterEngine end up with C++ + Lua + Python?** C++ handles foundation performance and cross-platform capability, Lua handles high-frequency gameplay and UI edits, and Python only runs the Blender offline asset export. The three have clear boundaries and do not compete for responsibility. C#, JS, GDScript, Blueprints, and others each have their uses; WaterEngine does not require every project to put all languages into the runtime, nor does it treat every language as a "scripting language" for an adversarial comparison.
+### Why not choose one language for every layer?
 
-### A different trade-off: Godot's integrated language and WaterEngine's Lua
-
-[Godot's documentation](https://docs.godotengine.org/en/latest/getting_started/step_by_step/scripting_languages.html) explains why it builds GDScript around its engine and editor. WaterEngine makes a different choice: use Lua 5.4 as a small embedded author-facing layer and publish LuaLS declarations for the engine boundary. The trade-off is editor integration versus a text-first, tool-agnostic scripting workflow, not a proven ranking of AI accuracy.
+WaterEngine keeps changes at the narrowest layer: commands and rules in Lua, data in JSON, typed runtime services in C++, and batch processing offline. Choose another stack where its editor, authoring conventions or deployment targets better match your project.
 
 ---
 
-## 4. What kind of engine architecture truly enables "multi-AI parallel development with fewer conflicts"?
+## 4. Architecture for parallel AI development
 
-In traditional engines, running 3 AI windows at once almost always causes a fight—because traditional engines have four natural sources of conflict: **single-instance editor locks, huge single-file scenes (`.unity`/`.uasset`/`.tscn`), global shared state, and a shared build directory**.
+The goal is to reduce cross-layer conflicts, not guarantee conflict-free merges. Use the following five practices when multiple people or agents share a project:
 
-WaterEngine is designed from the architecture up around **5 parallel-development laws**, so multiple AI windows can work like a pipeline—each doing its own part and integrating after review:
-
-| Parallel mechanism | Which conflict does it solve? | How it works in WaterEngine |
+| Mechanism | What it protects | How to apply it |
 |---|---|---|
-| **1. Contract-first** | Prevents "A changed the foundation and B's half-written code breaks everywhere" | Cross-layer work relies only on thin contracts (`api_manifest.json` and `include/waterengine/*.hpp`). Once contracts are fixed, the C++ window and Lua window develop in parallel without waiting for each other. |
-| **2. Read-only snapshots + event streams** | Prevents "UI / audio / effects fighting over state" | Core simulation emits only read-only state snapshots and event streams each frame; UI, audio, and rendering windows subscribe to events and **do not know each other exists**. |
-| **3. Text scene configuration + offline asset pipeline** | Reduces merge conflicts in authoring data | Logic, configuration and material sources are text; binary GLB assets go through offline export with a JSON report. |
-| **4. Isolated builds and targeted tests** | Avoids contention for one shared build folder | Use independent directories or branches and focused tests such as `ctest -R <module>`. |
-| **5. Physical layer isolation** | Prevents context bloat and accidental edits to others' code | Core simulation (`src/core`), script host (`src/script`), rendering (`src/desktop`), and asset pipeline (`tools/blender`) are physically isolated; each AI only reads a small set of files in its own layer. |
+| **1. Contract-first** | Consumers of the core and Lua bindings | Use `src/script/api_manifest.json` for Lua or public `include/waterengine/*.hpp` contracts for C++; coordinate changes to the contract first. |
+| **2. Snapshots and event streams** | Simulation authority | Have UI, audio and rendering consume documented snapshots/events rather than independently rewriting gameplay state. |
+| **3. Text authoring, offline art** | Reviewable rules and data | Diff Lua and JSON; version binary GLBs as assets. Blender tooling can emit GLBs with validation reports. |
+| **4. Isolated builds and targeted checks** | Build caches and test evidence | Use separate build directories and run relevant headless checks (`ctest -R <module>`). Review and run integration checks before merging. |
+| **5. Layer ownership** | Shared source and authoring boundaries | Work in the relevant layer. Assign a single editor for shared files or contracts and hand off by revision. |
 
 ```mermaid
 flowchart TB
-    subgraph AI["Multi-AI parallel development (independent work areas)"]
+    subgraph AI["Parallel AI work with assigned ownership"]
         A["Window A: core and physics/simulation"]
         B["Window B: Lua gameplay and HUD"]
         C["Window C: Filament rendering and materials"]
@@ -143,8 +128,8 @@ flowchart TB
     end
 
     subgraph ENGINE["WaterEngine 4-language collaborative foundation"]
-        CPP["C++20 headless core & platform layer<br/>(Windows desktop / Android ARM64 preview)"]
-        LUA["Lua 5.4 + LuaLS host<br/>(opt-in development reload at frame boundaries)"]
+    CPP["C++20 headless core & platform adapters"]
+        LUA["Lua 5.4 gameplay host + LuaLS offline checks"]
         RENDER["SDL3 + Google Filament<br/>(Toon / Outline / HUD)"]
         PY["Python + Blender CLI<br/>(offline FBX -> GLB export)"]
     end
@@ -170,34 +155,33 @@ WaterEngine/
 │   └── net_transport.hpp  #   - Zero-dependency cross-platform transport abstraction (INetTransport)
 ├── src/
 │   ├── core/              # [Parallel slot A] headless core logic (no graphics/window/script dependencies)
-│   ├── script/            # [Parallel slot B] Lua 5.4 host, api_manifest.json, hot reload
+│   ├── script/            # Lua 5.4 host and api_manifest.json
 │   ├── desktop/           # [Parallel slot C] SDL3 + Google Filament rendering, spring-bone/VFX bridges, toon materials, HUD
 │   ├── android/           # Android arm64 native packaging entry
-│   └── sample/            # Standalone sample scenes (e.g. the lighthouse)
+│   └── sample/            # Independent license-free samples (lighthouse island, etc.)
 ├── tools/
 │   ├── blender/           # [Parallel slot D] Python + Blender offline export (characters/levels via export_level.py) & deterministic checks
 │   ├── audio/             #   - Offline audio pipeline (convert_wav48k.py: 48kHz PCM WAV batch conversion & verification)
 │   └── lua_defs/          # LuaLS type declarations generated from api_manifest.json
 ├── templates/
-│   └── lua-game/          # Minimal Lua/JSON author project
-├── scripts/               # Dependency setup, regression and API sync tools
-└── tests/                 # CTest cases and Lua error/compatibility examples
+│   └── ai-workflow/       # [Ready to use] built-in AI production pipeline templates (step roadmap, status handoff, model tiers)
+├── scripts/               # Dependency setup, Lua checks and API drift checks
+└── tests/                 # Core, tooling and integration tests
 ```
 
-> **All-in-one engine philosophy (minimal game repo)**: All generic capabilities (C++20 foundation frameworks + Python offline tools) live directly inside `WaterEngine` without a fragmented plugin ecosystem; game repositories focus on **Lua gameplay scripts + JSON data configs + assets**, keeping engine and game cleanly decoupled.
+> **Keep the game repository focused:** engine services belong in the engine; a starter game can be Lua, JSON and assets. Compatible native providers are optional when a feature specifically requires them.
 
 ---
 
 ## 5. Understand usage in 10 lines of code (AI writes, then verifies)
 
-The LuaLS declarations come from `api_manifest.json`. This excerpt is based on the tested [Lua starter](templates/lua-game/scripts/main.lua); see the [public API](docs/PUBLIC_API.md) for callbacks and their fields.
+Put this callback in `scripts/main.lua` and point the starter `game.json` at it. LuaLS reads the generated declarations; the [starter walkthrough](docs/GETTING_STARTED.md) shows the minimal project and headless run.
 
 ```lua
----@param sim SimSummary
-function on_sim_summary(sim)
+function on_sim_summary(state)
     assert(engine.set_hud_state(
-        "WaterEngine Lua starter", "Lua project running", 1.0,
-        "", 0.0, "", "", "", false))
+        "Hello WaterEngine", "Lua project running", 1,
+        "", 0, "", "", "", false))
 end
 ```
 
@@ -205,54 +189,44 @@ end
 
 ## 6. Cross-platform networking interface and recommended adapters
 
-The public [`INetTransport` contract](include/waterengine/net_transport.hpp) and optional [native match interfaces](docs/PUBLIC_API.md) are integration points, not a bundled transport or matchmaking service. Applications provide and validate their own adapters and platform entitlement. The examples below are options to evaluate, not integrations shipped in this source tree.
+[`INetTransport`](include/waterengine/net_transport.hpp) is a C++ transport boundary, not a shipped lobby, relay or browser player. A game that needs native networking must supply a compatible provider and validate it on each target; the [Runner reference](docs/API_RUNNER.md) documents its opt-in contract.
 
-| Target platform | Recommended networking solution | Characteristics and use cases | Official entry |
-|---|---|---|---|
-| **PC (Steam)** | **Steamworks SDK** | Platform lobbies, invitations and relay services where entitled | [Steamworks](https://partner.steamgames.com/doc/features/multiplayer) |
-| **Cross-platform play** | **Epic Online Services (EOS)** | Evaluate lobbies, P2P/relay and account services for the target platforms | [EOS](https://dev.epicgames.com/docs/epic-online-services) |
-| **PC / mobile self-hosted** | **ENet / GameNetworkingSockets** | Lightweight open-source reliable UDP libraries; suitable for authoritative servers and low-latency action games | [ENet](https://github.com/lsalzman/enet) · [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets) |
-| **Web browser** | **WebSocket / WebRTC** | Natively supported by browsers; WebSocket suits turn-based/auto-battler games, WebRTC DataChannel suits low-latency real-time battles | [MDN WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket) · [MDN WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API) |
-
----
-
-## 7. AI production workflow (from a template to a verified build)
-
-Start with [the Lua/JSON template](templates/lua-game/) and [project layout](docs/GAME_PROJECT_LAYOUT.md). Keep the useful parts of an AI production pipeline, without embedding a team's internal task notes:
-
-- **Small numbered steps:** record prerequisites and explicit acceptance checks.
-- **Short handoffs:** capture the changed files, measured evidence and what is not verified.
-- **Effort by complexity:** use light models for mechanical work; reserve architecture or regression work for deeper review.
+| Use case | External technologies to evaluate | What is not included by this interface |
+|---|---|---|
+| PC distribution | Steamworks | Steam account, matchmaking and relay integration |
+| Cross-platform services | Epic Online Services | SDK, accounts, permissions, device and cross-play validation |
+| Self-hosted transport | ENet or GameNetworkingSockets | An adapter, server deployment and operational testing |
+| Browser networking | WebSocket or WebRTC | A WaterEngine browser player or a validated browser transport |
 
 ---
 
-## 8. Quick start (no heavy IDE; one command line for AI)
+## 7. Built-in AI production pipeline (out-of-the-box Vibe Coding workflow)
 
-> A Visual Studio IDE is not required. Use the Windows x64 C++ Build Tools with Windows SDK, CMake and Ninja in a developer shell.
+Use the following file conventions to organize AI-assisted work. They are project conventions, not an agent scheduler:
 
-### 1. Prepare Windows build tools and dependencies
+- `ROADMAP.md`: staged tasks with prerequisites and acceptance criteria.
+- `STATUS.md` and `AGENTS.md`: work ownership, evidence and handoff.
+- `WORKFLOW.md`: suggested model tiers and when to escalate; it does not select or activate models on your behalf.
 
-Use x64 MSVC and a Windows SDK, CMake, Ninja and PowerShell. The [source-build guide](docs/SOURCE_BUILD.md) lists pinned dependencies and how to use cached archives; `setup.ps1` verifies dependency hashes.
+---
 
-### 2. Build and test the headless core (no optional dependencies)
+## 8. Quick start
 
-```powershell
-cmake -S . -B build/core -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build/core
-ctest --test-dir build/core --output-on-failure
-```
+### 1. Start a game without building the engine
 
-### 3. Enable Lua and the Windows desktop Runner
+Follow the [getting-started guide](docs/GETTING_STARTED.md) with a compatible prebuilt Windows x64 Runner, or open the [Lua starter project](templates/lua-game/game.json). Use the installed binary’s `--help` and `--build-info` to verify options and features. A first logic-only run needs no native provider, GLB asset or Blender:
 
 ```powershell
-.\scripts\setup.ps1
-cmake -S . -B build/preview -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DWATERENGINE_SCRIPT=ON -DWATERENGINE_DESKTOP=ON
-cmake --build build/preview
-ctest --test-dir build/preview --output-on-failure
-.\build\preview\waterengine_runner.exe --game .\templates\lua-game --headless --ticks 3
+.\engine\waterengine_runner.exe --game .\templates\lua-game --headless --ticks 3
 ```
 
-See [Android ARM64 preview](android/ANDROID_PLAYER.md) for its separate toolchain and device checks, and [Animation Workspace](tools/inspector/README.md) for the optional Blender workflow.
+### 2. Build the core or desktop Runner from source
+
+Use the Windows x64 C++ developer shell (MSVC and Windows SDK), CMake and Ninja. Core-only CTest does not require desktop dependencies. For the desktop Runner with Lua, follow the pinned dependencies and explicit build flags in [SOURCE_BUILD.md](docs/SOURCE_BUILD.md). `scripts/setup.ps1 -FromArchives <directory>` is the documented offline dependency route. Source and packaged capabilities are not interchangeable.
+
+### 3. Lua checks, packaging and device scope
+
+Use the [Public API](docs/PUBLIC_API.md) and [Runner reference](docs/API_RUNNER.md) for Lua/JSON rules, replay, timing and packaging. [Android player notes](android/ANDROID_PLAYER.md) list its separate source build and preview capability scope. Desktop tests do not establish Android device performance.
 
 ---
 

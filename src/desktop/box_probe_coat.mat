@@ -1,0 +1,92 @@
+material {
+    name : BoxProbeCoat,
+    shadingModel : lit,
+    doubleSided : false,
+    specularAntiAliasing : true,
+    postLightingBlending : transparent,
+    parameters : [
+        { type : float4, name : baseColorFactor },
+        { type : float3, name : emissiveFactor },
+        { type : float, name : metallicFactor },
+        { type : float, name : roughnessFactor },
+        { type : float, name : normalScale },
+        { type : float, name : aoStrength },
+        { type : float, name : boxEnabled },
+        { type : float, name : rawDirection },
+        { type : float4, name : contribution },
+        { type : float4, name : mipMax },
+        { type : float, name : globalContribution },
+        { type : float, name : globalMipMax },
+        { type : samplerCubemap, name : probe0 },
+        { type : samplerCubemap, name : probe1 },
+        { type : samplerCubemap, name : probe2 },
+        { type : samplerCubemap, name : probe3 },
+        { type : samplerCubemap, name : globalProbe },
+        { type : float3, name : lo0 }, { type : float3, name : hi0 }, { type : float4, name : anchor0 },
+        { type : float3, name : lo1 }, { type : float3, name : hi1 }, { type : float4, name : anchor1 },
+        { type : float3, name : lo2 }, { type : float3, name : hi2 }, { type : float4, name : anchor2 },
+        { type : float3, name : lo3 }, { type : float3, name : hi3 }, { type : float4, name : anchor3 }
+    ]
+}
+fragment {
+    // Box world transforms are in API-level metres. glTF local normals and
+    // Filament's camera-origin frame are not used directly for the box test.
+    float3 boxDirection(float3 p,float3 r,float3 lo,float3 hi,float4 anchor) {
+        if (anchor.w < 0.5 || any(lessThan(p,lo)) || any(greaterThan(p,hi))) { return r; }
+        float t=1.0e10;
+        for (int a=0;a<3;++a) {
+            if (abs(r[a]) > 1.0e-8) {
+                float wall=(r[a] > 0.0 ? hi[a] : lo[a]);
+                t=min(t,(wall-p[a])/r[a]);
+            }
+        }
+        if (!(t>=0.0 && t<1.0e10)) { return r; }
+        float3 d=p+r*t-anchor.xyz;
+        return dot(d,d)>1.0e-12 ? d : r;
+    }
+    float3 probeLight(samplerCube source,float weight,float lod,float3 position,float3 dir,
+                      float3 lo,float3 hi,float4 anchor) {
+        if (weight <= 0.0) { return vec3(0.0); }
+        return textureLod(source,boxDirection(position,dir,lo,hi,anchor),lod).rgb*weight;
+    }
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        m.baseColor=materialParams.baseColorFactor;
+        m.emissive=vec4(materialParams.emissiveFactor,0.0);
+        m.metallic=materialParams.metallicFactor;
+        m.roughness=materialParams.roughnessFactor;
+        if (materialParams.boxEnabled < 0.5) {
+            m.postLightingColor=vec4(0.0);
+            return;
+        }
+        float3 pos=getUserWorldPosition();
+        float3 dir=normalize(mat3(getUserWorldFromWorldMatrix())*getWorldReflectedVector());
+        float q=clamp(materialParams.roughnessFactor,0.0,1.0);
+        float lod=(2.0-q)*q;
+        float enabled=1.0-materialParams.rawDirection;
+        vec4 a0=materialParams.anchor0; a0.w*=enabled;
+        vec4 a1=materialParams.anchor1; a1.w*=enabled;
+        vec4 a2=materialParams.anchor2; a2.w*=enabled;
+        vec4 a3=materialParams.anchor3; a3.w*=enabled;
+        float3 sum=vec3(0.0);
+        if (materialParams.globalContribution > 0.0) {
+            sum=textureLod(materialParams_globalProbe,dir,lod*materialParams.globalMipMax).rgb
+                    *materialParams.globalContribution;
+        }
+        sum+=probeLight(materialParams_probe0,materialParams.contribution.x,lod*materialParams.mipMax.x,
+                        pos,dir,materialParams.lo0,materialParams.hi0,a0);
+        sum+=probeLight(materialParams_probe1,materialParams.contribution.y,lod*materialParams.mipMax.y,
+                        pos,dir,materialParams.lo1,materialParams.hi1,a1);
+        sum+=probeLight(materialParams_probe2,materialParams.contribution.z,lod*materialParams.mipMax.z,
+                        pos,dir,materialParams.lo2,materialParams.hi2,a2);
+        sum+=probeLight(materialParams_probe3,materialParams.contribution.w,lod*materialParams.mipMax.w,
+                        pos,dir,materialParams.lo3,materialParams.hi3,a3);
+        // Explicit author coating: composite a bounded reflection contribution
+        // over the ordinary material, never claim to change the stock BRDF.
+        float metal=clamp(materialParams.metallicFactor,0.0,1.0);
+        float3 tint=mix(vec3(0.68),materialParams.baseColorFactor.rgb,metal);
+        float coat=clamp(0.18 + 0.74*metal - 0.14*q,0.0,0.88);
+        m.postLightingColor=vec4(max(sum,vec3(0.0))*tint*(getExposure()*coat),coat);
+    }
+}
+

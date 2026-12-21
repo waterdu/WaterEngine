@@ -100,11 +100,119 @@ void test_negatives_preserve_previous() {
     check(level.id == "arena.sample", "missing file mutated previous level");
 }
 
+void test_objects_and_proxies() {
+    const char* json = R"({
+      "schema_version": 1,
+      "id": "arena.objects",
+      "asset_path": "levels/sample/stage.glb",
+      "bounds": { "min": [-10000, 0, -10000], "max": [10000, 10000, 10000] },
+      "spawns": [ { "id": "p1", "position": [0, 0, 0], "facing": 1 } ],
+      "objects": [
+        {
+          "id": "door_north", "model": "models/door.glb", "position": [0, 0, -2000],
+          "yaw_deg": 90, "scale_percent": 100, "visible": true, "clip": "Open", "loop": false,
+          "collider": { "shape": "box", "box": { "min": [-100, 0, -20], "max": [100, 300, 20] }, "layer_mask": 1 }
+        },
+        {
+          "id": "lamp", "model": "models/lamp.glb", "position": [500, 0, 0],
+          "collider": { "shape": "sphere", "center": [0, 150, 0], "radius": 40, "layer_mask": 2 }
+        },
+        {
+          "id": "cat", "model": "models/cat.glb", "position": [-500, 0, 0],
+          "collider": { "shape": "capsule", "start": [0, 30, 0], "end": [0, 120, 0], "radius": 25, "layer_mask": 4 }
+        },
+        { "id": "prop", "model": "models/prop.glb", "position": [0, 0, 500], "visible": false }
+      ]
+    })";
+    LevelManifest level{};
+    ManifestError err{};
+    check(parse_level_manifest(json, level, err), "object manifest failed: " + err.field + " " + err.reason);
+    check(level.objects.size() == 4, "expected 4 objects");
+    check(level.objects[0].id == "door_north" && level.objects[0].yaw_deg == 90 &&
+          level.objects[0].clip == "Open" && !level.objects[0].loop, "door metadata");
+    check(level.objects[3].collider.shape == ObjectColliderShape::None &&
+          !level.objects[3].visible, "object without collider");
+
+    Aabb door_box{};
+    check(object_world_box(level.objects[0], door_box), "door world box");
+    check(door_box.min.x == -100 && door_box.min.z == -2020 &&
+          door_box.max.x == 100 && door_box.max.z == -1980, "door world box translated");
+
+    std::array<std::size_t, 4> hits{};
+    std::size_t count = 0;
+    check(query_sphere_objects(level, Sphere{{0, 150, -2000}, 1}, 1u, hits, count) &&
+          count == 1 && hits[0] == 0, "box object sphere query");
+    check(query_sphere_objects(level, Sphere{{500, 150, 0}, 1}, 2u, hits, count) &&
+          count == 1 && hits[0] == 1, "sphere object sphere query");
+    check(query_sphere_objects(level, Sphere{{-500, 90, 0}, 1}, 0u, hits, count) &&
+          count == 1 && hits[0] == 2, "capsule object sphere query");
+    std::array<std::size_t, 0> empty{};
+    count = 99;
+    check(!query_sphere_objects(level, Sphere{{0, 150, -2000}, 1}, 1u, empty, count) && count == 0,
+          "object query buffer overflow fails atomically");
+
+    std::size_t hit_idx = 99;
+    SegmentHit seg{};
+    check(cast_segment_objects(level, Segment{{0, 150, -3000}, {0, 150, -1000}}, 1u, hit_idx, seg) &&
+          hit_idx == 0 && seg.status == Overlap::Overlapping, "box object segment cast");
+    check(cast_segment_objects(level, Segment{{-500, 90, -500}, {-500, 90, 500}}, 4u, hit_idx, seg) &&
+          hit_idx == 2, "capsule object broadphase segment cast");
+
+    // Dynamic state: enable/disable and move proxy without re-parsing.
+    level.objects[0].collider_enabled = false;
+    check(query_sphere_objects(level, Sphere{{0, 150, -2000}, 1}, 1u, hits, count) && count == 0,
+          "disabled object collider skipped");
+    check(!cast_segment_objects(level, Segment{{0, 150, -3000}, {0, 150, -1000}}, 1u, hit_idx, seg),
+          "disabled object segment cast skipped");
+    level.objects[0].collider_enabled = true;
+    level.objects[0].position = {0, 0, 2000};
+    check(query_sphere_objects(level, Sphere{{0, 150, -2000}, 1}, 1u, hits, count) && count == 0,
+          "old object position no longer hits");
+    check(query_sphere_objects(level, Sphere{{0, 150, 2000}, 1}, 1u, hits, count) &&
+          count == 1 && hits[0] == 0, "moved object position hits new proxy");
+
+    LevelManifest preserved = level;
+    const char* bad[] = {
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0]},{"id":"o","model":"n.glb","position":[1,0,0]}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"../m.glb","position":[0,0,0]}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.gltf","position":[0,0,0]}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[20000,0,0]}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"loop":true}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"scale_percent":5}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"collider":{"shape":"wheel"}}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"collider":{"shape":"box","box":{"min":[2,0,0],"max":[1,1,1]}}}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"collider":{"shape":"sphere","center":[0,0,0],"radius":0}}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[0,0,0],"collider":{"shape":"capsule","start":[0,0,0],"radius":5}}]})",
+        R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[{"id":"o","model":"m.glb","position":[10000,0,0],"collider":{"shape":"box","box":{"min":[0,0,0],"max":[24570000,1,1]}}}]})"
+    };
+    for (std::size_t i = 0; i < std::size(bad); ++i) {
+        LevelManifest trial{};
+        ManifestError e{};
+        check(!parse_level_manifest(bad[i], trial, e), "bad object case " + std::to_string(i) + " accepted");
+        check(!e.field.empty() && !e.reason.empty(), "missing object diagnostic");
+    }
+    ManifestError e{};
+    check(!parse_level_manifest(bad[0], preserved, e), "atomic object failure");
+    check(preserved.objects.size() == 4 && preserved.objects[0].position.z == 2000,
+          "failed object parse mutated previous level");
+
+    std::string too_many = R"({"schema_version":1,"id":"a","asset_path":"x.glb","bounds":{"min":[-100,0,-100],"max":[10000,10000,10000]},"spawns":[{"id":"p1","position":[0,0,0],"facing":1}],"objects":[)";
+    for (std::size_t i = 0; i < kLevelMaxObjects + 1; ++i) {
+        if (i) too_many += ",";
+        too_many += R"({"id":"o)" + std::to_string(i) + R"(","model":"m.glb","position":[0,0,0]})";
+    }
+    too_many += "]}";
+    LevelManifest too_many_level{};
+    check(!parse_level_manifest(too_many, too_many_level, e) && e.reason == "too_many_objects",
+          "object limit enforced");
+}
+
 } // namespace
 
 int main() {
     try {
         test_valid_and_queries();
+        test_objects_and_proxies();
         test_negatives_preserve_previous();
         std::cout << "WE-LEVEL-RUNTIME PASS\n";
         return 0;

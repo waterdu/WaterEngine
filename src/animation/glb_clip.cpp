@@ -1,5 +1,6 @@
 #include "waterengine/animation/glb_clip.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -492,6 +493,19 @@ bool validate_forest_acyclic(std::span<const Bone> bones) {
 
 } // namespace
 
+bool MorphTrack::sample(double seconds, std::span<float> output) const noexcept {
+    if (!std::isfinite(seconds) || times.empty() || output.empty() ||
+        values.size() % times.size() || values.size()/times.size() != output.size()) return false;
+    const auto next = std::upper_bound(times.begin(), times.end(), seconds);
+    const auto a = next == times.begin() ? 0u : std::size_t(next - times.begin() - 1);
+    const auto b = std::min(a + 1, times.size() - 1);
+    const float t = a == b || interpolation == Interpolation::Step || seconds <= times[a]
+        ? 0.f : float((seconds - times[a]) / (times[b] - times[a]));
+    for (std::size_t i=0; i<output.size(); ++i)
+        output[i] = std::lerp(values[a*output.size()+i], values[b*output.size()+i], t);
+    return true;
+}
+
 std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
     // 1. Validate GLB 12-byte header.
     if (bytes.size() < 12 || (bytes.size() % 4) != 0) {
@@ -631,6 +645,7 @@ std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
         }
         result.bones.resize(nodes->size());
         result.node_names.resize(nodes->size());
+        result.node_skins.assign(nodes->size(), -1);
 
         for (std::size_t i = 0; i < nodes->size(); ++i) {
             const JsonValue& node = (*nodes)[i];
@@ -638,6 +653,14 @@ std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
             if (const JsonValue* name_val = node.find("name")) {
                 if (!name_val->is_string()) return std::nullopt;
                 result.node_names[i] = *name_val->as_string();
+            }
+
+            if (const JsonValue* skin = node.find("skin")) {
+                std::size_t index = 0;
+                if (!get_nonneg_int(skin, index) ||
+                    index > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                    return std::nullopt;
+                result.node_skins[i] = static_cast<int>(index);
             }
 
             const JsonValue* mat_val = node.find("matrix");
@@ -753,6 +776,9 @@ std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
         }
     }
 
+    for(const int skin:result.node_skins)
+        if(skin>=0 && static_cast<std::size_t>(skin)>=result.skins.size())return std::nullopt;
+
     // 9. Parse animations -> BoneTracks (matching result.bones.size()).
     if (const JsonValue* anims_val = root.find("animations")) {
         const auto* anims = anims_val->as_array();
@@ -806,7 +832,7 @@ std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
                 if (path == "translation") path_bit = 1;
                 else if (path == "rotation") path_bit = 2;
                 else if (path == "scale") path_bit = 4;
-                else if (path == "weights") continue; // Skip morph target weights
+                else if (path == "weights") path_bit = 8;
                 else return std::nullopt;
 
                 if ((assigned_mask[node_idx] & path_bit) != 0) return std::nullopt;
@@ -845,7 +871,23 @@ std::optional<GlbAsset> parse_glb(std::span<const std::byte> bytes) {
                     anim.duration_seconds = prev_t;
                 }
 
-                if (path_bit == 1 || path_bit == 4) {
+                if (path_bit == 8) {
+                    const auto& node = (*root.find("nodes")->as_array())[node_idx];
+                    const auto* meshes = root.find("meshes");
+                    std::size_t mesh{};
+                    if (!meshes || !meshes->is_array() || !get_nonneg_int(node.find("mesh"),mesh)
+                        || mesh >= meshes->as_array()->size()) return std::nullopt;
+                    const auto* prims = (*meshes->as_array())[mesh].find("primitives");
+                    if (!prims || !prims->is_array() || prims->as_array()->empty() ||
+                        !read_float_accessor(buffer_views,accessors,bin_chunk,output_acc,"SCALAR",1,values)
+                        || values.empty() || values.size()%times.size()) return std::nullopt;
+                    for (const auto& prim : *prims->as_array()) {
+                        const auto* targets = prim.find("targets");
+                        if (!targets || !targets->is_array() ||
+                            targets->as_array()->size()!=values.size()/times.size()) return std::nullopt;
+                    }
+                    anim.morph_tracks.push_back({node_idx,interp,times,values});
+                } else if (path_bit == 1 || path_bit == 4) {
                     if (!read_float_accessor(buffer_views, accessors, bin_chunk,
                                              output_acc, "VEC3", 3, values) ||
                         values.size() != times.size() * 3) {

@@ -1,0 +1,96 @@
+material {
+    linearFog : true,
+    name : SceneInstancedToon,
+    shadingModel : unlit,
+    instanced : true,
+    requires : [ tangents ],
+    culling : back,
+    parameters : [
+        { type : float4, name : baseColorFactor },
+        { type : float3, name : lightDir },
+        { type : float3, name : keyColor },
+        { type : float3, name : shadowTint },
+        { type : float3, name : rimColor },
+        { type : float4[64], name : instanceTint },
+        { type : float4, name : windDirAmp },
+        { type : float4, name : windShape },
+        { type : float4, name : windClock },
+        { type : float4, name : footPress0 },
+        { type : float4, name : footPress1 },
+        { type : float4, name : footPress2 }
+    ]
+}
+vertex {
+    #include "plant_wind_field.glsl"
+    // W4: deterministic world-space wind. Flight phase/amplitude/mode vary per
+    // world position, and a gust front travels along windDirAmp.xyz derived
+    // from world position and time (no per-instance state, replay-safe).
+    void materialVertex(inout MaterialVertexInputs material) {
+        if (materialParams.footPress0.z > 0.0 || materialParams.footPress1.z > 0.0 || materialParams.footPress2.z > 0.0) {
+            vec3 offset = getWorldOffset();
+            material.worldPosition.xyz = plantStepWorld(material.worldPosition.xyz + offset, materialParams.windShape.y,
+                materialParams.footPress0, materialParams.footPress1, materialParams.footPress2) - offset;
+        }
+        if (materialParams.windShape.z > 0.5 && materialParams.windDirAmp.w > 0.0) {
+            // Filament's material.worldPosition is camera-relative; add
+            // getWorldOffset() to get the true world position for spatial
+            // phase and height weighting.
+            vec3 world_offset = getWorldOffset();
+            vec3 wp = material.worldPosition.xyz + world_offset;
+            float h = max(materialParams.windShape.x, 0.1);
+            float weight = clamp((wp.y - materialParams.windShape.y) / h, 0.0, 1.0);
+            weight = weight * weight;
+            if (materialParams.windClock.y > 0.5) {
+                if (weight > 0.0001) material.worldPosition.xyz =
+                    plantWindWorld(wp, materialParams.windDirAmp, materialParams.windShape,
+                                   materialParams.windClock, weight) - world_offset;
+                return;
+            }
+            if (weight > 0.0001) {
+                vec3 dir = materialParams.windDirAmp.xyz;
+                float spatial = dot(wp.xz, vec2(0.37, 0.23));
+                float variation = 0.78 + 0.44 * (0.5 + 0.5 * sin(spatial * 1.7 + 0.6));
+                float mode = 0.5 + 0.5 * sin(spatial * 0.91 + 2.3);
+                float phase = spatial * 2.4 + materialParams.windClock.x * 2.2;
+                float gust = materialParams.windShape.w;
+                float along = dot(wp.xz, dir.xz);
+                float front = fract(materialParams.windClock.x * 0.19 - along * 0.055);
+                float frontEnv = smoothstep(0.0, 0.12, front) * (1.0 - smoothstep(0.15, 0.42, front));
+                float gustBoost = 1.0 + gust * (0.35 + 0.65 * frontEnv) * 1.2;
+                float sway = sin(phase) * 0.62 + sin(phase * 1.93 + 1.3) * 0.26
+                           + sin(phase * 0.53 + 2.1) * (0.25 + 0.4 * gust);
+                float flutter = sin(phase * 2.71 + wp.y * 1.7) * (0.18 + 0.3 * gust);
+                float edge = smoothstep(0.0, 0.08, weight);
+                float amp = materialParams.windDirAmp.w * weight * edge * variation * gustBoost;
+                wp.xz += dir.xz * sway * amp * (0.78 + 0.22 * mode);
+                wp.xz += vec2(-dir.z, dir.x) * flutter * amp * (0.55 + 0.45 * (1.0 - mode));
+                wp.xz += dir.xz * amp * 0.18 * frontEnv;
+                material.worldPosition.xyz = wp - world_offset;
+            }
+        }
+    }
+}
+fragment {
+    vec3 weatherKey() {
+        return getMaterialGlobal1().w>1.5 ? getMaterialGlobal2().xyz : materialParams.keyColor;
+    }
+    vec3 weatherDir() {
+        return getMaterialGlobal1().w>1.5 ? getMaterialGlobal1().xyz : materialParams.lightDir;
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 tint = materialParams.instanceTint[getInstanceIndex()];
+        vec3 albedo = materialParams.baseColorFactor.rgb * tint.rgb;
+        vec3 N = normalize(getWorldNormalVector());
+        vec3 V = normalize(getWorldViewVector());
+        vec3 L = normalize(weatherDir());
+        float ndl = dot(N, L);
+        float litBand = smoothstep(-0.06, 0.06, ndl);
+        float specBand = smoothstep(0.62, 0.72, ndl);
+        vec3 shadowCol = albedo * materialParams.shadowTint;
+        vec3 cel = mix(shadowCol, albedo * weatherKey() * 1.08, litBand);
+        cel += albedo * (0.14 * specBand);
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * smoothstep(-0.25, 0.45, ndl);
+        material.baseColor = vec4(cel + materialParams.rimColor * rim, 1.0);
+    }
+}

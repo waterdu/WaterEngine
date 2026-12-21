@@ -22,6 +22,10 @@
 
 namespace desktop {
 
+// Opt-in direct-view particles: not visible to water's existing auxiliary
+// cameras (default Filament layer 0). Other pooled VFX keep their old route.
+inline constexpr uint8_t main_only_vfx_layer=0x08;
+
 struct FilamentVfxPoolConfig {
     size_t billboard_capacity = 32;
     size_t trail_capacity = 32;
@@ -71,6 +75,9 @@ public:
     FilamentVfxStats sync(std::span<const waterengine::vfx::VfxDrawItem> items,
                           filament::math::float3 camera_eye) noexcept;
 
+    bool wants_soft_depth() const noexcept { return wants_soft_depth_; }
+    void bind_soft_depth(filament::Texture* depth) noexcept;
+    void bind_style_field(filament::Texture* field) noexcept;
     // Hides every pooled entity immediately.
     void hide_all() noexcept;
 
@@ -89,7 +96,12 @@ private:
     struct PoolSlot {
         utils::Entity entity{};
         filament::MaterialInstance* mi = nullptr;
+        float soft_depth_m{};
+        float bound_soft_m{};
+        filament::Texture* bound_depth{};
+        filament::Texture* bound_style{};
         uint16_t bound_texture_slot = 0;
+        uint8_t layer_mask = 1;
     };
 
     struct SubPool {
@@ -130,6 +142,8 @@ private:
     SubPool pool_disc_{};
     std::array<SubPool,4> pool_prisms_{};
 
+    filament::Texture* style_field_{};
+    bool wants_soft_depth_{};
     bool initialized_ = false;
 };
 

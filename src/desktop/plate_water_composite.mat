@@ -1,0 +1,171 @@
+
+material {
+    name : PlateWaterOptics,
+    vertexDomain : device,
+    shadingModel : unlit,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    requires : [uv0],
+    variantFilter : [skinning, shadowReceiver, vsm],
+    parameters : [
+        {type : sampler2d, name : stageColor},
+        {type : sampler2d, name : mirroredJets},
+        {type : float3, name : jetOptics}, // mirror weight, mirror active flag, active impact ripple count
+        {type : float4[5], name : jetRipples},
+        {type : sampler2d, name : surfaceMaskZ},  // signed-off grayscale mask, high/low 16-bit surface data
+        {type : sampler2d, name : bottomColor},
+        {type : sampler2d, name : bottomZ},        // high/low 16-bit bottom data; zero = no known surface
+        {type : sampler2d, name : currentDepth},    // sampleable W20 world depth only when opted in
+        {type : sampler2d, name : school},         // optional actual premultiplied 3D school render target
+        {type : samplerCubemap, name : skyReflection},
+        {type : float4, name : lens},             // depth near/span, horizontal and vertical plane focal scales
+        {type : float4, name : dynamicLens},      // focal scales and output shifts
+        {type : float4, name : basin},            // plane height, has native depth, minimum gap, near
+        {type : float3, name : currentEye},
+        {type : float3, name : currentU},
+        {type : float3, name : currentV},
+        {type : float3, name : currentFront},
+        {type : float4, name : author},           // seconds, bend strength, absorption, is HDR bound
+        {type : float4, name : surface},          // school enabled, reflect strength, water glint, caustics
+        {type : float3, name : eyeWorld},
+        {type : float3, name : cameraU},
+        {type : float3, name : cameraV},
+        {type : float3, name : cameraBack},
+        {type : float3, name : bodyLight},
+        {type : float3, name : sunDir},
+        {type : float4[8], name : ripplesGeometry},
+        {type : float4[2], name : rippleStrengths},
+        {type : float4[4], name : fishWake}
+    ]
+}
+fragment {
+#include "water_optics_shared.glsl"
+    uint decodeRaw(vec2 ba) {
+        vec2 unpacked=round(ba*255.0);
+        return uint(unpacked.x)*256u+uint(unpacked.y);
+    }
+    float opticalZ(uint d) {
+        return materialParams.lens.x + (float(d)-1.0)*(materialParams.lens.y/65534.0);
+    }
+
+    float standingWaves(vec2 wp,float t) {
+        float x=0.38*sin(dot(wp,vec2(.87,.49))*1.9+t*1.60)
+             + 0.19*sin(dot(wp,vec2(-.43,.90))*2.641-t*2.10+1.30)
+             + 0.13*sin(dot(wp,vec2(.23,.97))*3.671+t*2.81+.70)
+             + 0.11*sin(dot(wp,vec2(.98,-.20))*5.103+t*1.89+.94)
+             + 0.085*sin(dot(wp,vec2(-.75,.66))*7.094-t*2.73+1.64)
+             + 0.065*sin(dot(wp,vec2(.54,.84))*9.861+t*3.03+.66)
+             + 0.04*sin(dot(wp,vec2(-.57,-.82))*13.707-t*1.62+2.17);
+        for(int i=0;i<8;++i) {
+            vec4 g=materialParams.ripplesGeometry[i];
+            float ripple=materialParams.rippleStrengths[i/4][i%4];
+            if(ripple<=0.0)continue;
+            float q=(length(wp-g.xy)-g.z)/max(.02,g.w);
+            x+=weWaterRingProfile(q,g.z,ripple);
+        }
+        for(int i=0;i<int(materialParams.jetOptics.z);++i) {
+            vec4 q=materialParams.jetRipples[i];
+            x+=weWaterRingProfile((length(wp-q.xy)-q.z)/.19,q.z,q.w);
+        }
+        if(materialParams.surface.x>.5) for(int i=0;i<4;++i){
+            vec4 q=materialParams.fishWake[i];
+            if(q.w<=0.0)continue;
+            x+=weWaterRingProfile((length(wp-q.xy)-q.z)/.095,q.z,q.w);
+        }
+        return clamp(x,-1.6,1.6);
+    }
+    void material(inout MaterialInputs outputMat) {
+        prepareMaterial(outputMat);
+        vec2 raster=getNormalizedViewportCoord().xy;
+        vec2 screen=uvToRenderTargetUV(raster);
+        // Intermediate targets retain native texture orientation; final presentation alone flips Y.
+        vec3 neutral=texture(materialParams_stageColor,screen).rgb;
+        vec4 f=materialParams.dynamicLens;
+        vec2 viewplane=(screen-.5-f.zw)*f.xy;
+        vec3 ray=materialParams.currentFront+materialParams.currentU*viewplane.x-materialParams.currentV*viewplane.y;
+        float planeT=(materialParams.basin.x-materialParams.currentEye.z)/min(-.00001,ray.z);
+        vec3 point=materialParams.currentEye+ray*planeT;
+        vec3 sourceSpace=point-materialParams.eyeWorld;
+        float cameraZ=-dot(sourceSpace,materialParams.cameraBack);
+        if(ray.z>=-.00001||planeT<=0.0||cameraZ<=0.0) {
+            outputMat.baseColor=vec4(neutral,1.0);
+            return;
+        }
+        if(materialParams.basin.y>.5) {
+            float depth=texture(materialParams_currentDepth,screen).r;
+            // Filament desktop reverse-Z infinite projection, matching W20's perspective near clip.
+            float geometryZ=materialParams.basin.w/max(depth,.0000001);
+            if(depth>0.0 && geometryZ+.065<planeT) {
+                outputMat.baseColor=vec4(neutral,1.0);
+                return;
+            }
+        }
+        vec2 ref=vec2(.5)+vec2(dot(sourceSpace,materialParams.cameraU)/materialParams.lens.z,
+                                 -dot(sourceSpace,materialParams.cameraV)/materialParams.lens.w)/cameraZ;
+        vec3 region=texture(materialParams_surfaceMaskZ,clamp(ref,vec2(.001),vec2(.999))).rgb;
+        uint sCode=decodeRaw(region.gb);
+        if (sCode==0u||region.r<0.01||any(lessThan(ref,vec2(.0)))||any(greaterThan(ref,vec2(1.0)))) {
+            outputMat.baseColor=vec4(neutral,1.0);
+            return;
+        }
+        float surfaceZ=opticalZ(sCode);
+        if(abs(surfaceZ-cameraZ)>.13) { outputMat.baseColor=vec4(neutral,1.0); return; }
+        float t=materialParams.author.x;
+        float h=standingWaves(point.xy,t);
+        float dx=standingWaves(point.xy+vec2(.035,0),t)-h;
+        float dy=standingWaves(point.xy+vec2(0,.035),t)-h;
+        vec3 N=normalize(vec3(-1.80*dx,-1.80*dy,1.0));
+        vec3 eye=normalize(materialParams.currentEye-point);
+        float f0=weWaterFresnel(dot(N,eye));
+        vec2 refOffset=N.xy*(.010+f0*.005)*materialParams.author.y;
+        vec2 refBend=clamp(ref+refOffset,vec2(.001),vec2(.999));
+        uint dCode=decodeRaw(texture(materialParams_bottomZ,refBend).rg);
+        vec3 through=texture(materialParams_bottomColor,refBend).rgb;
+        float delta=dCode==0u?0.0:opticalZ(dCode)-surfaceZ;
+        vec3 tint=materialParams.bodyLight;
+        vec3 body=tint;
+        if(delta>.052 && texture(materialParams_surfaceMaskZ,refBend).r>.04) {
+            float amount=clamp(delta,0.0,18.0);
+            vec2 redBend=clamp(ref+refOffset*.86,vec2(.001),vec2(.999));
+            vec2 blueBend=clamp(ref+refOffset*1.15,vec2(.001),vec2(.999));
+            if(texture(materialParams_surfaceMaskZ,redBend).r>.08)through.r=texture(materialParams_bottomColor,redBend).r;
+            if(texture(materialParams_surfaceMaskZ,blueBend).r>.08)through.b=texture(materialParams_bottomColor,blueBend).b;
+            vec3 animal=vec3(0.);float animalCoverage=0.;
+            if(materialParams.surface.x>.5){
+                // School color is drawn directly by a scene view, not through the stage quad.
+                vec2 fishUV=screen+refOffset*materialParams.lens.zw/f.xy;
+                fishUV.y=1.0-fishUV.y;
+                fishUV=clamp(fishUV,vec2(.002),vec2(.998));
+                // Native school renders over its own explicit opaque black quad. Swapchain alpha
+                // is not a coverage value. Water attenuation uses each actual native fish pose.
+                animal=texture(materialParams_school,fishUV).rgb;
+                animalCoverage=smoothstep(.013,.04,max(animal.r,max(animal.g,animal.b)))*.94;
+            }
+            vec3 transmission=weWaterTransmission(amount,materialParams.author.z);
+            body=through*transmission+tint*(1.0-transmission);
+            float caustic=pow(max(0.0,sin(point.x*12.+point.y*5.+t*1.9)*
+                     sin(point.y*14.-point.x*4.-t*1.5)),4.0);
+            body+=body*caustic*materialParams.surface.w*exp(-amount*.57);
+            body=mix(body,animal,animalCoverage);
+        }
+        vec3 reflec=reflect(-eye,N);
+        vec3 reflected=tint*1.05+vec3(.14,.22,.32)*.4;
+        if(materialParams.author.w>.5){
+            vec3 cube=vec3(reflec.x,reflec.z,-reflec.y);
+            reflected=textureLod(materialParams_skyReflection,normalize(cube),0.0).rgb;
+        }
+        vec3 water=mix(body,reflected,clamp(f0*materialParams.surface.y,0.0,1.0));
+        if(materialParams.jetOptics.y>.5) {
+            vec2 uv=screen+refOffset*.65;
+            uv.y=1.0-uv.y; // Direct W20-camera view; like the native school's own target.
+            vec3 mirror=texture(materialParams_mirroredJets,clamp(uv,vec2(.002),vec2(.998))).rgb;
+            float cover=smoothstep(.018,.072,max(mirror.r,max(mirror.g,mirror.b)));
+            water=mix(water,mirror,cover*materialParams.jetOptics.x*(.30+.55*f0));
+        }
+        float glint=pow(max(0.0,dot(normalize(materialParams.sunDir),reflec)),140.0);
+        water+=vec3(1.0,.85,.64)*glint*materialParams.surface.z;
+        float mask=smoothstep(.01,.91,region.r);
+        outputMat.baseColor=vec4(mix(neutral,water,mask),1.0);
+    }
+}

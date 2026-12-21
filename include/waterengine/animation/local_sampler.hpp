@@ -22,6 +22,7 @@ struct LocalPose {
 
 enum class Interpolation { Step, Linear };
 enum class Playback { Hold, Loop };
+[[nodiscard]] std::optional<double> clip_time(double seconds, double duration, Playback playback) noexcept;
 
 template<class T>
 struct Key {

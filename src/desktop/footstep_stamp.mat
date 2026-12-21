@@ -1,0 +1,47 @@
+material {
+    name : WaterEngineFootstepImprint,
+    shadingModel : lit,
+    blending : fade,
+    depthWrite : false,
+    depthCulling : true,
+    culling : none,
+    requires : [ uv0, color ],
+    parameters : [ { type : float3, name : tint } ]
+}
+fragment {
+    float distanceMask(vec2 p, float hoof) {
+        if (hoof > 0.5) {
+            vec2 arc = vec2(p.x, p.y * 0.82 + 0.09);
+            float outline = abs(length(arc) - 0.63) - 0.12;
+            // Open end, and softened sides where a real hoof would cut outward.
+            return max(outline, -arc.y - 0.40);
+        }
+        vec2 toe = vec2((p.x - 0.07)*1.14, (p.y - 0.26)*1.58);
+        vec2 heel = vec2((p.x + 0.06)*1.33, (p.y + 0.46)*2.08);
+        return min(length(toe) - 0.78, length(heel) - 0.64);
+    }
+    void material(inout MaterialInputs material) {
+        vec2 p = getUV0() * 2.0 - 1.0;
+        vec4 inst = getColor();
+        float d = distanceMask(p, inst.r);
+        float aa = clamp(fwidth(d),0.005,0.13);
+        float fill = 1.0 - smoothstep(-aa, aa, d);
+        float edge = exp(-14.0*abs(d));
+        float tread = 0.87 + 0.13*smoothstep(-0.21,0.20,p.x + 0.12*sin(p.y*23.0));
+        if (inst.r > 0.5) { tread = 0.94 + 0.06*sin(p.x*13.0+p.y*21.0); }
+        float alpha = clamp(fill * inst.a * tread * 0.81, 0.0, 0.90);
+        if (alpha <= 0.005) discard;
+        // Local geometric normal is authored by the mesh. The imprint rim adds
+        // the lit normal micro-groove and roughness response without affecting
+        // the rest of the terrain material.
+        float h = edge * 0.105;
+        material.normal = normalize(vec3(clamp(dFdx(h)*8.0,-0.38,0.38),
+                                           clamp(dFdy(h)*8.0,-0.38,0.38),1.0));
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.tint*(0.80+0.20*edge),alpha);
+        material.roughness = mix(0.77,0.98,1.0-edge);
+        material.metallic = 0.0;
+        material.reflectance = 0.30;
+    }
+}
+

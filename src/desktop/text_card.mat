@@ -1,0 +1,23 @@
+material {
+    linearFog : true,
+    name : WaterEngineTextCard,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    flipUV : false,
+    requires : [ uv0 ],
+    parameters : [
+        { type : sampler2d, name : textMap },
+        { type : float4,    name : colorFactor }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 tex = texture(materialParams_textMap, getUV0());
+        float alpha = clamp(tex.a * materialParams.colorFactor.a, 0.0, 1.0);
+        material.baseColor = vec4(tex.rgb * materialParams.colorFactor.rgb * alpha, alpha);
+    }
+}

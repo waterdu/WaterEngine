@@ -151,5 +151,20 @@ int main() {
         ctrl.shot(c,root).distance<near.distance+.16)) return 39;
     ctrl.reset(c,root,enemy);
     if (!equal(ctrl.shot(c,root).distance,c.distance)) return 40;
+    c.keep_observation_on_melee=true;
+    ctrl.update(c,root,enemy,{.dx=20.,.manual=true});
+    auto still=ctrl.shot(c,root);
+    for (int i=0;i<4;++i) {
+        auto pos=root+CameraPoint{.10*(i+1),0,0};
+        ctrl.update(c,pos,enemy,{.local_action=true,.local_melee=true});
+        auto striking=ctrl.shot(c,pos);
+        if (!striking.observing || !equal(striking.gameplay_yaw,still.gameplay_yaw) ||
+            !equal(striking.distance,still.distance)) return 41;
+    }
+    ctrl.update(c,root+CameraPoint{.5,0,0},enemy,{});
+    if (ctrl.shot(c,root).observing) return 42; // ordinary locomotion still releases.
+    ctrl.update(c,root,enemy,{.dx=20.,.manual=true});
+    ctrl.update(c,root,enemy,{.local_action=true}); 
+    if (ctrl.shot(c,root).observing) return 43; // cast and guard unchanged.
     std::cout<<"SEAT_FOLLOW_OK\n";
 }

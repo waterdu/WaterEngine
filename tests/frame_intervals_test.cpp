@@ -17,5 +17,12 @@ int main() {
     for(unsigned i=1;i<=260;++i)f.add(i,i*10*unit,3000*unit);
     s=f.summary(3000*unit);
     if(s.samples!=120 || !close(s.fps,100) || !close(s.p95_ms,10) || !close(s.worst_ms,10))return 5;
+    if (!close(f.recent_rate(3000*unit),100)) return 6;
+    if (f.recent_rate(4700*unit)!=0) return 7;
+    f.reset();
+    for(unsigned i=1;i<=10;++i) f.add(i,i*40*unit,i*40*unit);
+    if (f.recent_rate(400*unit)!=0) return 8;
+    for(unsigned i=11;i<=24;++i) f.add(i,400*unit+(i-10)*80*unit,400*unit+(i-10)*80*unit);
+    if (!close(f.recent_rate(1520*unit),12.5)) return 9;
     return 0;
 }

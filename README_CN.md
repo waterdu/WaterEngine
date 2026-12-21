@@ -1,5 +1,7 @@
 # WaterEngine
 
+**文档入口：** [快速上手](docs/GETTING_STARTED.md) · [公开 API](docs/PUBLIC_API.md) · [Lua 起步项目](templates/lua-game/game.json)
+
 <p align="center">
   <em>"Be water, my friend." — Bruce Lee</em>
 </p>
@@ -17,51 +19,47 @@
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
 </p>
 
-**WaterEngine** 是一个**专为 AI Vibe Coding（AI 协同编程）打造**的轻量、四语言协同游戏引擎底座。桌面 Runner 面向 Windows x64，Android ARM64 是单独的预览。
+**WaterEngine** 是面向 **AI 辅助、文本优先游戏开发（Vibe Coding）** 的游戏引擎底座。桌面工作流以 Windows 为主；[Android arm64](android/ANDROID_PLAYER.md) 有独立的预览范围。
 
-AI 已经能秒写代码，但反馈链路还是可能很长：**等编译、让 AI 看懂配置、进游戏才发现拼写错误，以及多个 AI 窗口同时修改同一场景或占用同一个构建目录**。
+Lua 脚本和 JSON 改动可以直接审阅差异。先离线查脚本，再用短无头回放验证逻辑；需要看效果时，再打开可玩的场景。分开的工作树和构建目录便于并行；共享契约和文件仍需协调。
 
-WaterEngine 从第一天起就围绕这些痛点设计：**C++20 负责模拟与渲染，Lua 5.4 + LuaLS 负责玩法迭代与离线检查，Python 专职做 Blender 资产自动化**，让制作人和多个 AI 像水流一样协作。
+[MIT 协议核心](LICENSE)采用 C++20、Lua 5.4 与 LuaLS 声明、Filament 渲染和 Blender/Python 等离线工具。[公开 API](docs/PUBLIC_API.md)列出支持的作者入口；使用二进制时，以该构建的 `--help` 和 `--build-info` 为准。
 
-> 引擎代码采用 **MIT 协议**。本源码预览包含核心、桌面渲染、Lua 宿主、可选 Blender 离线工具和测试框架，不包含私有游戏、联机实现或平台 SDK。
+---
+
+## 画面展示
+
+Windows [3D Studio 展示场景](docs/STUDIO_3D_PROFILE.md)自带程序材质和灯光。Windows Runner 包不包含离线路径追踪工具。
 
 ---
 
 ## 一、核心设计原则（为 AI Vibe Coding 而生）
 
-传统引擎是围绕“人类工程师在重型可视化编辑器里点鼠标”设计的；WaterEngine 是围绕**“制作人指挥多个 AI 高速迭代 + 自动验证”**设计的，一切取舍严格按以下 4 级优先级执行：
+WaterEngine 围绕**开发者主导 AI 协作、小批量可审改动、可重复验证**设计。四项优先级决定取舍：
 
 | 优先级 | 原则 | 核心目标 |
 |---|---|---|
-| **1** | **AI 开发成本低** | 压缩上下文、避免重复编译与盲目返工，降低 Token 与高级模型消耗。 |
-| **2** | **制作人快速验证** | 随时打开试玩、即时调整参数与手感，缩短体验反馈链路。 |
-| **3** | **AI 自主验证** | 通过无头模拟、自动对战、截图与录像，让 AI 自动完成回归测试与结果检查。 |
-| **4** | **多 AI 并行开发** | 模块分工、构建目录隔离，共用契约先约定再合流。 |
+| **1** | **AI 开发成本低** | 让作者契约和小测试易查找，减少上下文和返工。 |
+| **2** | **开发者验证快** | 保持项目可玩，缩短从改参数到看效果的路径。 |
+| **3** | **AI 可自验** | 离线检查、无头模拟和回放提供技术证据；画质用截图或人工审阅判断。 |
+| **4** | **多 AI 并行开发** | 拆开职责和构建目录；共享契约要协调，合并要复核。 |
 
 ---
 
-## 二、为什么传统引擎做 AI Vibe Coding 很痛苦？（四引擎硬核对比）
+## 二、四款引擎的 AI 辅助开发工作流
 
-### 1. 痛点与体验对比
+### 1. 作者入口与验证方式
 
-| 对比维度 | **WaterEngine** | Unity | Godot | Unreal Engine |
+| 维度 | **WaterEngine** | Unity | Godot | Unreal Engine |
 |---|---|---|---|---|
-| **AI Vibe Coding 工作流** | Lua／JSON 文本优先，有自动生成的 API 声明和离线检查。 | 有 C# 和文本序列化；许多资产也可通过 Inspector 配置。 | GDScript 和文本场景适合代码优先的工作流。 | C++ 是文本；蓝图资产使用引擎自己的编辑器工作流。 |
-| **多 AI 并行** | 纯文本契约和独立构建目录减少重叠；共享文件仍需协调。 | 用独立检出并约定场景和 Prefab 的所有权。 | 文本场景可比较差异，共改同一场景仍需协调。 | 二进制资产适合明确所有权并配合版本控制。 |
-| **手机端工作流** | Android ARM64 预览；包体、内存和帧耗需要真机测。 | 有手游工具链，实际表现取决于项目和设置。 | 支持移动导出，结果取决于渲染路径与内容。 | 有移动渲染和设备配置，结果取决于项目和设置。 |
-| **渲染与联网** | Filament PBR 和卡通材质；公开传输／适配接口，不内置联机实现。 | 引擎渲染和可选联网包。 | 引擎渲染和多人游戏 API。 | 引擎渲染和网络同步工具。 |
+| **作者入口** | Lua 玩法、JSON 作者数据和 GLB 资产 | C#、Inspector、场景与 Prefab | 场景配合 GDScript 或 C# 等脚本 | Blueprint、C++ 和编辑器资产 |
+| **并行编辑** | 文本审阅 Lua/JSON；协调共享文件与契约 | 协调共享场景和 Prefab 的编辑权 | 协调共享场景和资源的编辑权 | 协调蓝图、关卡和其他资产的编辑权 |
+| **验证方式** | LuaLS 离线检查、核心 CTest、无头逻辑/回放，出图另测 | 按项目的脚本、编辑器与测试流程验证 | 按项目的场景、脚本与测试流程验证 | 按项目的蓝图、原生构建与自动化流程验证 |
+| **平台与画面** | Windows 桌面档；Android arm64 另有预览范围 | 取决于项目、所选渲染器和目标平台 | 取决于项目、所选渲染器和目标平台 | 取决于项目、所选渲染器和目标平台 |
 
-### 2. 反馈链路与验证实测（改完代码，等多久能看到结果？）
+### 2. 如何比较反馈速度
 
-> AI Vibe Coding 最怕的不是 AI 写代码慢，而是**“AI 3 秒写完代码，等引擎编译/启动/进场景花了 1 分钟，然后发现拼错一个字再来一遍”**。
-
-| 操作 | WaterEngine 的验证方式 | 横向对比时应统一什么 |
-|---|---|---|
-| 改玩法并检查 | 生成 Lua 声明、LuaLS 和定向 CTest | 使用各自的脚本或原生验证工具，工作量一致 |
-| 取场景或特效画面 | 用桌面示例验证指定渲染路径 | 同场景、同分辨率、同启动条件 |
-| 查移动确定性 | 固定 Tick 输入回放并比较记录 | 同一规模的记录输入与输出检查 |
-
-**一台 Windows x64 机器上的实测**：核验的独立核心构建通过 **88/88 项 CTest**（2.21 秒），桌面＋Lua 构建通过 **111/111 项**（15.54 秒），随附 Lua 模板无头跑通 3 Tick。这是测试本身用时，不包含编译，不代表启动速度、手机表现或跨引擎同条件排名。
+Lua 语法检查、冷启动、出图和打包测量的是不同阶段。可复现的比较要锁定引擎版本和硬件，做同任务同负载，分开冷热样本，并给出命令和原始结果。本页不对四个引擎的速度、画质、手机发热或联网表现排名。
 
 ---
 
@@ -71,65 +69,52 @@ WaterEngine 从第一天起就围绕这些痛点设计：**C++20 负责模拟与
 
 | 语言 | 干什么用？ | 为什么非它不可？ |
 |---|---|---|
-| **C++20** | 引擎底座（渲染、模拟、几何、平台接口） | 原生掌控内存、资源生命周期和固定步模拟，不拿语言选型替代实测。 |
-| **Lua 5.4 (+ LuaLS)** | 游戏玩法、UI／引导、数值编排 | 作者接口小，有生成声明和离线诊断；只在宿主启用的开发路径支持热重载。 |
-| **Python** | **只做连接 Blender 的离线桥梁**（绝不进游戏运行时） | Blender 是开源 3D 创作标准，原生脚本就是 Python。用 Python 自动把模型导出成 `.glb`、自动查骨骼和权重有没有超标，AI 一条命令就能验收美术资产。 |
-| **Filament Mat / GLSL** | 3D 材质与卡通渲染（Toon／描边／HUD） | 支持的材质走离线编译；安卓与桌面的实际画面不保证完全一致。 |
+| **C++20** | 核心模拟、渲染接入、联网契约和平台适配 | 强类型原生接口；确定性核心可以脱离渲染器测试。 |
+| **Lua 5.4（配 LuaLS）** | 玩法、UI 和流程编排 | 高频玩法改动不必重编 C++；生成的声明让 LuaLS 在运行前发现一部分错误。 |
+| **Python** | Blender 导出、资产检查等离线工具 | 自动批量导出、检查 GLB 和处理作者数据，不进入游戏运行时。 |
+| **Filament Mat / GLSL** | 渲染材质和通道，包括桌面 PBR、Toon | 面向受支持后端编译材质。最终画面和开销仍需按平台实测。 |
 
 ### 为什么要这么选脚本语言？
 
-在给 C++ 手机游戏挑脚本语言时，下面三个问题**直接决定了你和 AI 做游戏爽不爽、玩家玩起来卡不卡**：
-
-1. **为什么“改代码到看到效果要几秒”生死攸关？**
-   - 一处小改动也可能触发编译、重载或场景启动，耗时取决于具体工作流。WaterEngine 把高频的玩法调整放在 Lua；宿主支持时用开发热重载，不支持时重开示例。C++ 修改仍须编译。
-2. **为什么一定要“防错检查（静态类型检查）”？没有会怎样？**
-   - 比如把 `health` 写成 `heath`，或给技能传错类型，可能要到玩家真用技能才暴露。**LuaLS 和生成声明会在离线阶段拦住许多错误**，动态行为仍要跑测试。
-3. **游戏美术资源都几个 G 了，“脚本引擎体积大”关制作人和玩家什么事？**
-   - **关系非常大！** 这里的“运行时体积”不是拿去和后续热更的几个 G 美术包比，而是直接影响三件事：
-     - **首包**：把作者工具和玩家运行时拆开，能少带玩家根本用不到的东西。
-     - **内存与冷启动**：到代表性手机上查实际加载内容，离线转换工具不需要随游戏安装。
-     - **帧耗**：Lua 等运行时也有垃圾回收开销，拿代表性玩法测慢帧与内存，不只看库体积。
+1. **缩短反馈路径。** 大多数玩法脚本可在不重编 C++ 的情况下检查。脚本宿主提供开发宿主显式调用的帧边界分阶段替换；普通公开 Runner 不承诺保存文件就热重载。
+2. **在运行前发现部分错误。** LuaLS 使用[生成的 API 声明](docs/LUA_API_SIGNATURES.md)检查未定义字段、参数类型等，不能验证玩法，也不能杜绝运行时错误。
+3. **让运行时脚本宿主只做必要的事。** 发行包体、内存、帧耗取决于构建、资产、分配方式和设备。Lua 仍有垃圾回收；要判断移动端表现应测包体、内存峰值和慢帧，不凭语言选型打包票。
 
 ### 手机游戏语言选型横向对比（脚本语言 + 原生/引擎语言）
 
-WaterEngine 选语言不是“脚本语言之间二选一”，而是把**原生高性能层**和**上层玩法编写层**放进同一个引擎里。下表放在一起比较 C++、C#、Python、JavaScript/TypeScript、Lua/Luau、GDScript/蓝图等不同语言与工作方式；其中 Lua 是 WaterEngine 的玩法脚本层，C++ 是底层执行器，Python 只做离线资产工具。
+各工具按擅长的职责比较，不把作者语言、原生语言和编辑器工作流放到同一条性能尺上。
 
-| 语言 / 方式 | 用在哪一层？ | 改一行代码看效果有多快？ | AI 写错字能不能提前拦住？ | 运行开销与手机友好度 | 和 C++ 配合顺手吗？ | 综合推荐 |
-|---|---|---|---|---|---|---|
-| **C++20** | 模拟、渲染、平台适配 | 需要编译 | 编译期检查 | 原生代码不需要脚本 VM，开销看实现 | 原生 | ⭐⭐⭐⭐⭐ 底座；⭐⭐ 高频玩法 |
-| **Lua 5.4 (+ LuaLS)** | 玩法、UI、数值 | Lua 修改不重编 C++；开发模式按宿主支持热重载 | LuaLS 检查有声明的接口 | 可嵌入运行时，有 GC | C API | ⭐⭐⭐⭐⭐ 本项目玩法层首选 |
-| **Luau** | 可选玩法脚本 | 取决于宿主 | 渐进类型 | 取决于宿主和工作负载 | 需要嵌入或集成 | ⭐⭐⭐⭐⭐ 已采用它的项目 |
-| **C# + .NET** | Unity 等引擎的玩法和工具 | 编译／重载取决于工具 | 静态类型检查 | 托管运行时，测 GC 与包体 | 经绑定调用 | ⭐⭐⭐ |
-| **Python** | **WaterEngine 只做离线**（Blender 管线） | 跑离线批处理 | 可选类型注解 | 不随 WaterEngine 玩家运行时交付 | 经离线工具配合 | ⭐⭐ 本项目运行时；⭐⭐⭐⭐⭐ Blender 工具 |
-| **JS／TS + QuickJS 等** | 嵌入脚本或 Web | 取决于宿主和工具链 | TS 或启用 JS 类型检查能帮忙 | 看运行时 | 需要绑定 | ⭐⭐⭐⭐ |
-| **GDScript / 蓝图等引擎内语言** | 特定引擎的玩法脚本或可视化脚本 | 编辑器内较快 | 有限；可视化图难以文本 diff | 取决于引擎 | 与自家引擎耦合 | ⭐⭐⭐ |
-| **AngelScript 等嵌入式脚本** | 游戏脚本层 | 较快 | 能 | 较轻 | 顺手 | ⭐⭐⭐⭐ |
+| 语言或工作流 | 常见职责 | WaterEngine 的取舍 |
+|---|---|---|
+| **C++20** | 强类型原生引擎实现 | 核心、运行时宿主和平台接入 |
+| **Lua / LuaLS** | 可嵌入并可离线检查的脚本 | 玩法和 UI 契约 |
+| **Luau / AngelScript** | 其他嵌入式脚本或类型模型 | 有各自的设计取舍，不能当作 Lua 5.4 API 的替换品 |
+| **C# / .NET** | 通过托管工具编写应用和游戏逻辑 | 有适合的场景；写 WaterEngine 玩法不需要它 |
+| **Python** | 资产自动化和批量处理 | 离线作者工具，不是游戏运行时依赖 |
+| **JS / TS** | 取决于宿主，可用于浏览器或嵌入式脚本 | 不代替当前 Lua 玩法宿主 |
+| **GDScript / Blueprints** | 与各自引擎深度集成的作者入口 | 是不同的集成方式，不作为性能比较 |
 
-**为什么 WaterEngine 最终是 C++ + Lua + Python 的组合？** C++ 负责底座性能和跨端能力，Lua 负责高频修改的玩法和 UI，Python 只做 Blender 离线资产导出；三者边界清晰，不互相抢职责。C#、JS、GDScript、蓝图等各有适用场景，WaterEngine 不要求项目把所有语言都塞进运行时，也不把这些语言简单当成“脚本语言”来对立比较。
+### 为什么不让一种语言包办四层？
 
-### 不同取舍：Godot 的引擎内语言与 WaterEngine 的 Lua
-
-[Godot 官方文档](https://docs.godotengine.org/en/latest/getting_started/step_by_step/scripting_languages.html)解释了为什么 GDScript 紧贴自己的引擎和编辑器。WaterEngine 选择用 Lua 5.4 做易嵌入的作者层，并发布引擎接口的 LuaLS 声明。这里比的是深度编辑器集成与文本优先工作流的取舍，不是 AI 准确率排名。
+把改动留在最小必要层：Lua 写规则和指令，JSON 存作者数据，C++ 提供强类型运行服务，离线工具做批处理。如果项目更依赖某款引擎独有的编辑器、作者习惯或部署入口，应按项目选型。
 
 ---
 
-## 四、什么样的引擎架构，才能真正做到“多 AI 并行开发少冲突”？
+## 四、支持多 AI 并行开发的引擎架构
 
-在传统引擎里，同时开 3 个 AI 窗口干活几乎一定会打架——因为传统引擎有四个天然冲突源：**单实例编辑器锁、巨型场景单文件（`.unity`/`.uasset`/`.tscn`）、全局共享状态、共用同一个构建目录**。
+目标是减少跨层冲突，不承诺自动合并或零冲突。多人或多代理同时工作时，采用以下五条约定：
 
-WaterEngine 从架构底层按 **5 条并行铁律** 设计，让多 AI 窗口可以像流水线一样各干各的、按验收合流：
-
-| 并行机制 | 解决什么冲突？ | 在 WaterEngine 中如何落地？ |
+| 机制 | 保护什么 | 怎么做 |
 |---|---|---|
-| **1. 契约先行（Contract-First）** | 防止“A 改了底层，B 写一半全报错” | 跨层只认薄契约（`api_manifest.json` 与 `include/waterengine/*.hpp`）。契约定好后，C++ 窗口和 Lua 窗口按契约各自并行开发，互不等待。 |
-| **2. 只读快照 + 事件流（Snapshot & Events）** | 防止“UI / 音效 / 特效互相修改状态打架” | 核心模拟每帧只输出只读状态快照和事件流；UI 窗口、音效窗口、渲染窗口各自只订阅事件，**互不知道对方存在**。 |
-| **3. 文本场景配置 + 离线资产管线** | 减少作者数据的合并冲突 | 逻辑、配置和材质源码是文本；GLB 是离线导出的二进制资产，另带 JSON 报告。 |
-| **4. 独立构建与定向测试** | 避免多个窗口共用构建目录 | 分开目录或分支，按模块跑 `ctest -R <模块>`。 |
-| **5. 物理分层隔离** | 防止上下文膨胀与误改他人代码 | 核心模拟（`src/core`）、脚本宿主（`src/script`）、渲染表现（`src/desktop`）、资产管线（`tools/blender`）物理隔离，AI 只需读自己那一层的少量文件。 |
+| **1. 契约优先** | 核心和 Lua 绑定的使用方 | Lua 以 `src/script/api_manifest.json` 为准，C++ 查公开的 `include/waterengine/*.hpp`；先协调契约改动。 |
+| **2. 快照与事件流** | 模拟层的状态权威 | UI、音频和渲染消费公开快照/事件，不各自改写玩法状态。 |
+| **3. 文本配置，离线美术** | 可审阅的规则与数据 | 审 Lua 和 JSON 差异；二进制 GLB 作为资产单独管理。Blender 工具可导出 GLB 和校验报告。 |
+| **4. 隔离构建、定向检查** | 构建缓存和测试证据 | 各用独立构建目录、跑相关无头检查（`ctest -R <module>`），合并前评审与集成验收。 |
+| **5. 明确分层责任** | 共享源码和作者契约 | 改自己负责的层；共享文件或契约只由一方写，按版本交接。 |
 
 ```mermaid
 flowchart TB
-    subgraph AI["多 AI 窗口并行开发（独立工作区）"]
+    subgraph AI["多 AI 并行，明确所有权"]
         A["窗口 A: 核心与物理/模拟"]
         B["窗口 B: Lua 玩法与 HUD"]
         C["窗口 C: Filament 渲染与材质"]
@@ -143,8 +128,8 @@ flowchart TB
     end
 
     subgraph ENGINE["WaterEngine 4 语言协同底座"]
-        CPP["C++20 无头核心与平台层<br/>(Windows 桌面 / Android ARM64 预览)"]
-        LUA["Lua 5.4 + LuaLS 宿主<br/>(可选开发热重载，帧边界切换)"]
+    CPP["C++20 无头核心和平台适配"]
+        LUA["Lua 5.4 玩法宿主和 LuaLS 离线检查"]
         RENDER["SDL3 + Google Filament<br/>(Toon / Outline / HUD)"]
         PY["Python + Blender CLI<br/>(离线 FBX -> GLB 导出)"]
     end
@@ -170,34 +155,33 @@ WaterEngine/
 │   └── net_transport.hpp  #   - 零依赖跨端网络传输抽象（INetTransport）
 ├── src/
 │   ├── core/              # 【并行槽位 A】无头核心逻辑（零图形/窗口/脚本依赖）
-│   ├── script/            # 【并行槽位 B】Lua 5.4 宿主、api_manifest.json、热重载
+│   ├── script/            # Lua 5.4 宿主与 api_manifest.json
 │   ├── desktop/           # 【并行槽位 C】SDL3 + Google Filament 渲染、弹簧骨骼/VFX 桥接、卡通材质与 HUD
 │   ├── android/           # Android arm64 原生打包入口
-│   └── sample/            # 独立示例场景（如灯塔小岛）
+│   └── sample/            # 独立无版权示例（灯塔小岛等）
 ├── tools/
 │   ├── blender/           # 【并行槽位 D】Python + Blender 离线导出（角色/场景 export_level.py）与确定性校验
 │   ├── audio/             #   - 音频离线管线（convert_wav48k.py：48kHz PCM WAV 批量转码与校验）
 │   └── lua_defs/          # 由 api_manifest.json 自动生成的 LuaLS 类型声明
 ├── templates/
-│   └── lua-game/          # 最小 Lua／JSON 作者项目
-├── scripts/               # 依赖安装、回归和 API 同步
-└── tests/                 # CTest 及 Lua 负例、兼容性用例
+│   └── ai-workflow/       # 【开箱即用】内置 AI 制作管线模板（分步路线图、进度交接、模型档位分级）
+├── scripts/               # 依赖准备、Lua 检查与 API 同步校验
+└── tests/                 # 核心、工具和集成测试
 ```
 
-> **一体化引擎定位（游戏仓极简原则）**：所有通用能力（C++20 底层框架 + Python 离线管线）均直接内置在 `WaterEngine` 中，不拆碎为繁杂的外部插件生态；业务游戏仓库聚焦 **Lua 玩法脚本 + JSON 数值配置 + 资产**，实现引擎与游戏彻底解耦。
+> **让游戏仓专注项目本身：** 通用服务归引擎；起步项目只需 Lua、JSON 和资产。特定能力如需原生提供方，再接兼容的可选模块。
 
 ---
 
 ## 五、10 行代码看懂怎么用（AI 写完即验）
 
-LuaLS 声明由 `api_manifest.json` 生成。下面节选自已通过启动验证的 [Lua 模板](templates/lua-game/scripts/main.lua)；回调和字段见 [公开 API](docs/PUBLIC_API.md)。
+把回调存为 `scripts/main.lua`，让起步项目的 `game.json` 指向它。LuaLS 使用生成的声明；[快速上手](docs/GETTING_STARTED.md)给出最小项目和无头运行方式。
 
 ```lua
----@param sim SimSummary
-function on_sim_summary(sim)
+function on_sim_summary(state)
     assert(engine.set_hud_state(
-        "WaterEngine Lua starter", "Lua project running", 1.0,
-        "", 0.0, "", "", "", false))
+        "Hello WaterEngine", "Lua project running", 1,
+        "", 0, "", "", "", false))
 end
 ```
 
@@ -205,54 +189,44 @@ end
 
 ## 六、全平台通用联网接口与推荐适配方案
 
-公开的 [`INetTransport` 契约](include/waterengine/net_transport.hpp)和可选[原生对局接口](docs/PUBLIC_API.md)供接入使用，不随源码提供联机实现或匹配服务。适配、平台权限和实测由应用负责。下表是可评估的方向，不是已内置的集成。
+[`INetTransport`](include/waterengine/net_transport.hpp) 是 C++ 传输接口，不是随包附带的大堂、转发服务或浏览器播放器。需要原生联网的游戏须接入兼容提供方，并在目标平台验收；[Runner 参考](docs/API_RUNNER.md)说明显式启用的契约。
 
-| 目标平台 | 推荐联网方案 | 特点与适用场景 | 官方入口 |
-|---|---|---|---|
-| **PC (Steam)** | **Steamworks SDK** | 平台权限满足时可评估大厅、好友邀请和中继 | [Steamworks](https://partner.steamgames.com/doc/features/multiplayer) |
-| **跨端联机** | **Epic Online Services (EOS)** | 按目标平台评估大厅、P2P／中继和账号服务 | [EOS](https://dev.epicgames.com/docs/epic-online-services) |
-| **PC / 手机自建服** | **ENet / GameNetworkingSockets** | 轻量开源可靠 UDP 库，适合自建权威服务器与低延迟动作游戏 | [ENet](https://github.com/lsalzman/enet) · [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets) |
-| **Web 浏览器端** | **WebSocket / WebRTC** | 浏览器原生支持；WebSocket 适合回合/自走棋，WebRTC DataChannel 适合低延迟实时对战 | [MDN WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket) · [MDN WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API) |
-
----
-
-## 七、AI 制作管线（从模板到可验证的构建）
-
-从 [Lua／JSON 模板](templates/lua-game/)和[项目结构](docs/GAME_PROJECT_LAYOUT.md)开始。保留 AI 制作流程里有用的办法，但不把团队的本机任务记录带给社区：
-
-- **分步推进**：写清前置依赖和可验收条件，一次做一个小目标。
-- **短交接**：记录修改文件、实测证据和未验证范围。
-- **按复杂度分档**：机械工作用轻量模型，架构和疑难回归留给更深入的审查。
+| 使用场景 | 可评估的外部技术 | 该接口不附带的内容 |
+|---|---|---|
+| PC 发行 | Steamworks | Steam 账户、匹配和转发接入 |
+| 跨平台服务 | Epic Online Services | SDK、账户、权限、设备端与跨平台联机验收 |
+| 自建传输 | ENet 或 GameNetworkingSockets | 适配器、服务器部署和运维验证 |
+| 浏览器联网 | WebSocket 或 WebRTC | WaterEngine 浏览器播放器或已验收的浏览器传输 |
 
 ---
 
-## 八、快速开始（无需重型 IDE，AI 命令行一键跑通）
+## 七、内置 AI 制作管线（开箱即用的 Vibe Coding 工作流）
 
-> 不需要 Visual Studio 图形 IDE。用带 Windows SDK 的 x64 C++ Build Tools、CMake、Ninja，从开发者命令行构建。
+可以按下面的文件约定组织 AI 协作。它们是工作约定，不会自动调度代理：
 
-### 1. 准备 Windows 工具链和依赖
+- `ROADMAP.md`：含前置条件和验收标准的分阶段任务。
+- `STATUS.md` 和 `AGENTS.md`：工作归属、证据和交接。
+- `WORKFLOW.md`：模型档位和升档建议；不会替你选择或启动模型。
 
-使用 x64 MSVC、Windows SDK、CMake、Ninja 和 PowerShell。[源码构建指南](docs/SOURCE_BUILD.md)列出锁定依赖与离线归档选项；`setup.ps1` 会校验依赖文件的 SHA-256。
+---
 
-### 2. 构建无头核心并跑测试（不需要可选依赖）
+## 八、快速开始
 
-```powershell
-cmake -S . -B build/core -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build/core
-ctest --test-dir build/core --output-on-failure
-```
+### 1. 不编译引擎，启动项目
 
-### 3. 启用 Lua 与 Windows 桌面 Runner
+用兼容的预构建 Windows x64 Runner 看[上手手册](docs/GETTING_STARTED.md)，或从 [Lua 起步项目](templates/lua-game/game.json)开始。先用手中二进制的 `--help` 和 `--build-info` 核对命令和能力。首次纯逻辑运行不需要原生提供方、GLB 资产或 Blender：
 
 ```powershell
-.\scripts\setup.ps1
-cmake -S . -B build/preview -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DWATERENGINE_SCRIPT=ON -DWATERENGINE_DESKTOP=ON
-cmake --build build/preview
-ctest --test-dir build/preview --output-on-failure
-.\build\preview\waterengine_runner.exe --game .\templates\lua-game --headless --ticks 3
+.\engine\waterengine_runner.exe --game .\templates\lua-game --headless --ticks 3
 ```
 
-独立工具链和真机验收见 [Android ARM64 预览](android/ANDROID_PLAYER.md)，可选 Blender 流程见[动画工作台](tools/inspector/README.md)。
+### 2. 从源码编译核心或桌面 Runner
+
+准备 Windows x64 C++ 开发者终端（MSVC 和 Windows SDK）、CMake 和 Ninja。纯核心 CTest 不需要桌面依赖；编带 Lua 的桌面版则按 [SOURCE_BUILD.md](docs/SOURCE_BUILD.md)锁依赖和构建开关。已有原始依赖包时，按说明用 `scripts/setup.ps1 -FromArchives <目录>` 离线准备。源码和现成包的能力不能互相代替。
+
+### 3. Lua 检查、打包与设备范围
+
+[公开 API](docs/PUBLIC_API.md)和 [Runner 参考](docs/API_RUNNER.md)说明 Lua/JSON、回放、出图、测时和打包。[Android 播放器说明](android/ANDROID_PLAYER.md)单列源码构建与预览功能；桌面验收不能代表 Android 真机表现。
 
 ---
 

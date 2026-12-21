@@ -98,9 +98,8 @@ std::optional<LocalSampler> LocalSampler::create(LocalClip clip) {
     return LocalSampler(std::move(clip));
 }
 
-std::optional<LocalPose> LocalSampler::sample(double seconds, Playback playback) const noexcept {
-    if (!std::isfinite(seconds)) return std::nullopt;
-    const double duration = clip_.duration_seconds;
+std::optional<double> clip_time(double seconds, double duration, Playback playback) noexcept {
+    if (!std::isfinite(seconds) || !std::isfinite(duration) || duration < 0) return std::nullopt;
     switch (playback) {
     case Playback::Hold:
         seconds = std::clamp(seconds, 0.0, duration);
@@ -119,6 +118,13 @@ std::optional<LocalPose> LocalSampler::sample(double seconds, Playback playback)
     default:
         return std::nullopt;
     }
+    return seconds;
+}
+
+std::optional<LocalPose> LocalSampler::sample(double seconds, Playback playback) const noexcept {
+    const auto t = clip_time(seconds, clip_.duration_seconds, playback);
+    if (!t) return std::nullopt;
+    seconds = *t;
     const auto& bind = clip_.bind_pose;
     return LocalPose{evaluate(clip_.translation, seconds, bind.translation),
                      evaluate(clip_.rotation, seconds, bind.rotation),

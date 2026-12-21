@@ -58,10 +58,11 @@ ToonMaterialProvider::ToonMaterialProvider(Engine& engine, Material* opaqueMat, 
 MaterialInstance* ToonMaterialProvider::createMaterialInstance(
     gltfio::MaterialKey* config, gltfio::UvMap* uvmap, const char* label, const char* /*extras*/) {
     config->unlit = true;
-    config->hasNormalTexture = false;
-    config->hasMetallicRoughnessTexture = false;
-    config->hasOcclusionTexture = false;
-    config->hasEmissiveTexture = false;
+    const bool detail = materials_[0]->hasParameter("detailMaps");
+    config->hasNormalTexture &= detail && !config->normalUV;
+    config->hasMetallicRoughnessTexture &= detail && !config->metallicRoughnessUV;
+    config->hasOcclusionTexture &= detail && !config->aoUV;
+    config->hasEmissiveTexture &= detail && !config->emissiveUV;
     config->hasClearCoatTexture = false;
     config->hasClearCoatRoughnessTexture = false;
     config->hasClearCoatNormalTexture = false;
@@ -101,6 +102,13 @@ MaterialInstance* ToonMaterialProvider::createMaterialInstance(
     Material* base = config->alphaMode == gltfio::AlphaMode::MASK && mask_ ? mask_ :
         (isBlend ? materials_[1] : materials_[0]);
     MaterialInstance* mi = base->createInstance(label);
+    if (base->hasParameter("detailMaps")) {
+        for (const char* slot : {"normalMap","metallicRoughnessMap","occlusionMap","emissiveMap"})
+            mi->setParameter(slot, fallbackWhite_, sampler_);
+        mi->setParameter("detailMaps", float4{float(config->hasNormalTexture),
+            float(config->hasMetallicRoughnessTexture),float(config->hasOcclusionTexture),
+            float(config->hasEmissiveTexture)});
+    }
     mi->setParameter("baseColorMap", fallbackWhite_, sampler_);
     mi->setParameter("baseColorFactor", float4{1.0f, 1.0f, 1.0f, 1.0f});
     mi->setParameter("baseColorIndex", int32_t(0));
@@ -122,6 +130,26 @@ MaterialInstance* ToonMaterialProvider::createMaterialInstance(
         // Leave all existing asset materials visually unchanged until a named slot opts in.
         mi->setParameter("fabricLayer",float4{0.f});
     }
+    if (base->hasParameter("windShape")) {
+        // W4: wind defaults off; scene_models pools opt in per frame.
+        mi->setParameter("windDirAmp", float4{0.f});
+        mi->setParameter("windShape", float4{0.f});
+        mi->setParameter("windClock", float4{0.f});
+        mi->setParameter("footPress0", float4{0.f});
+        mi->setParameter("footPress1", float4{0.f});
+        mi->setParameter("footPress2", float4{0.f});
+    }
+    if (base->hasParameter("translucencyColor")) {
+        // W2: backlit leaf transmission is opt-in per material slot.
+        mi->setParameter("translucencyColor", float4{1.f, 1.f, 1.f, 0.f});
+    }
+    if (base->hasParameter("wetness")) mi->setParameter("wetness", 0.0f);
+    if (base->hasParameter("proceduralCutout")) mi->setParameter("proceduralCutout", 0.0f);
+    if (base->hasParameter("skinWrap")) mi->setParameter("skinWrap", 0.0f);
+    if (base->hasParameter("triplanarRock")) mi->setParameter("triplanarRock", 0.0f);
+    if (base->hasParameter("surfaceClass")) mi->setParameter("surfaceClass", int32_t(0));
+    if (base->hasParameter("vertexPaint")) mi->setParameter("vertexPaint",
+        float2{0.f,config->hasVertexColors?1.f:0.f});
     return mi;
 }
 
@@ -136,7 +164,8 @@ Material* ToonMaterialProvider::getMaterial(
 }
 
 bool ToonMaterialProvider::needsDummyData(VertexAttribute attrib) const noexcept {
-    return attrib == VertexAttribute::UV0 || attrib == VertexAttribute::TANGENTS;
+    return attrib == VertexAttribute::UV0 || attrib == VertexAttribute::TANGENTS ||
+        (attrib == VertexAttribute::COLOR && materials_[0]->hasParameter("vertexPaint"));
 }
 
 namespace {
@@ -168,19 +197,49 @@ bool bounded(float number,float low,float high) noexcept {
 
 ToonSlotResult applyToonSlot(gltfio::FilamentInstance& instance,std::string_view slot,
                             std::optional<uint32_t> tint_rgb,std::optional<uint32_t> emissive_rgb,
-                            float emissive_strength) {
+                            float emissive_strength,
+                            std::optional<int> translucency_percent,
+                            std::optional<int> wetness_percent,
+                            std::optional<int> procedural_cutout_percent,
+                            std::optional<int> skin_wrap_percent,
+                            std::optional<int> triplanar_rock_percent,
+                            std::optional<int> surface_class,std::optional<int> vertex_color_percent,
+                            MaterialInstance** bound) {
+    if (bound) *bound=nullptr;
     MaterialInstance* target=nullptr;
     const auto found=findToonSlot(instance,slot,target);
     if (found!=ToonSlotResult::applied) return found;
     const auto mat=target->getMaterial();
     // Validate both before writing either parameter.
     if ((tint_rgb && !mat->hasParameter("baseColorFactor")) ||
-        (emissive_rgb && !mat->hasParameter("emissiveColor"))) return ToonSlotResult::incompatible;
+        (emissive_rgb && !mat->hasParameter("emissiveColor")) ||
+        (translucency_percent && !mat->hasParameter("translucencyColor")) ||
+        (wetness_percent && !mat->hasParameter("wetness")) ||
+        (procedural_cutout_percent && !mat->hasParameter("proceduralCutout")) ||
+        (skin_wrap_percent && !mat->hasParameter("skinWrap")) ||
+        (triplanar_rock_percent && !mat->hasParameter("triplanarRock")) ||
+        (surface_class && !mat->hasParameter("surfaceClass")) ||
+        (vertex_color_percent && !mat->hasParameter("vertexPaint"))) return ToonSlotResult::incompatible;
     if (tint_rgb) {
         const auto source=target->getParameter<float4>("baseColorFactor");
         target->setParameter("baseColorFactor",float4{source.rgb*linearRgb(*tint_rgb),source.a});
     }
     if (emissive_rgb) target->setParameter("emissiveColor",linearRgb(*emissive_rgb)*emissive_strength);
+    if (translucency_percent)
+        target->setParameter("translucencyColor",float4{1.f,1.f,1.f,float(*translucency_percent)*.01f});
+    if (wetness_percent) target->setParameter("wetness",float(*wetness_percent)*.01f);
+    if (procedural_cutout_percent)
+        target->setParameter("proceduralCutout",float(*procedural_cutout_percent)*.01f);
+    if (skin_wrap_percent)
+        target->setParameter("skinWrap",float(*skin_wrap_percent)*.01f);
+    if (triplanar_rock_percent)
+        target->setParameter("triplanarRock",float(*triplanar_rock_percent)*.01f);
+    if (surface_class) target->setParameter("surfaceClass",int32_t(*surface_class));
+    if (vertex_color_percent) {
+        const auto state=target->getParameter<float2>("vertexPaint");
+        target->setParameter("vertexPaint",float2{float(*vertex_color_percent)*.01f,state.y});
+    }
+    if (bound) *bound=target;
     return ToonSlotResult::applied;
 }
 

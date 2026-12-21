@@ -75,15 +75,19 @@ struct HudOverlayState {
     bool valid = false;
     UiMenuPanel menu;
     bool disabled_badge_visible = true;
+    uint8_t cinema_black = 0;
     waterengine::script::UiFrame authored_ui;
     SafeAreaInsets authored_insets;
     waterengine::ui::InteractionState authored_input;
+    // Versions of referenced "text:<handle>" UI images; a change forces a repaint.
+    std::map<uint32_t, uint32_t> text_texture_versions;
 
     bool operator==(const HudOverlayState&) const = default;
 };
 
 // Renders a resolution-adaptive, SafeArea-aware Chinese HUD onto a transparent
 // Filament View (post-processing disabled so text stays crisp over Bloom).
+struct HudNarrationFonts;
 class HudOverlay {
 public:
     HudOverlay();
@@ -95,7 +99,8 @@ public:
     bool init(filament::Engine& engine, const std::string& matPath);
     void shutdown(filament::Engine& engine);
 
-    void update(filament::Engine& engine, int width, int height, const HudOverlayState& state);
+    void update(filament::Engine& engine, int width, int height, const HudOverlayState& state,
+                const std::map<uint32_t, waterengine::script::TextTextureSlot>* text_textures = nullptr);
     void render(filament::Renderer& renderer);
     void updatePerformanceBadge(filament::Engine& engine,int left,int bottom,int width,int height,
                                 const wchar_t* value);
@@ -103,6 +108,7 @@ public:
     static std::array<float,2> screenToAuthoredUi(int width, int height, float x, float y,
         waterengine::script::UiFrame::ScaleMode mode = waterengine::script::UiFrame::ScaleMode::fit);
     void setImageAssets(UiImageAssets assets);
+    void setNarrationFonts(const UiImageAssets& assets);
     void invalidateImages();
     UiImageDiagnostics imageDiagnostics() const;
     size_t authoredSurfaceBytes() const { return size_t(raster_width_) * size_t(raster_height_) * 4u; }
@@ -127,6 +133,7 @@ public:
 private:
     void rebuildTexture(filament::Engine& engine, int width, int height);
     void paintAndUpload(filament::Engine& engine);
+    std::unique_ptr<HudNarrationFonts> narration_fonts_;
 
     filament::Material* material_ = nullptr;
     filament::MaterialInstance* matInstance_ = nullptr;

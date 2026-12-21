@@ -1,0 +1,83 @@
+material {
+    name : WorldCloudSea,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    culling : none,
+    doubleSided : true,
+    requires : [uv0],
+    variantFilter : [skinning,shadowReceiver,vsm],
+    parameters : [
+        {type : sampler2d, name : nightPaint},
+        {type : float3, name : silver}, {type : float3, name : shadow},
+        {type : float3, name : moon}, {type : float3, name : observer},
+        {type : float4, name : flow},  // time, noise_m, speed_mps, night weight
+        {type : float4, name : layer}, // coverage, edge width, opacity, kind
+        {type : float4, name : extent}, // fog flag, clip radius, feather, night image valid
+        {type : float4, name : rings}, // center x/z, radius, signed amplitude times phase
+        {type : float, name : band},
+    {type : sampler2d,name : styleField},{type : float,name : styleEnabled}
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs m) {
+        if (materialParams.extent.x>.5||abs(materialParams.rings.w)<.00001)return;
+        vec3 o=getWorldOffset();
+        vec3 p=m.worldPosition.xyz+o;
+        float r=length(p.xz-materialParams.rings.xy)/max(1.,materialParams.rings.z);
+        float shoulder=1.-smoothstep(0.,.20,abs(r-materialParams.band));
+        float bowl=1.-smoothstep(0.,max(.23,materialParams.band*.74),r);
+        p.y+=materialParams.rings.w*(shoulder-.52*bowl);
+        m.worldPosition.xyz=p-o;
+    }
+}
+fragment {
+    #include "style_front_field.glsl"
+    #include "procedural_material_lib.glsl"
+    void material(inout MaterialInputs m){
+        prepareMaterial(m);
+        vec3 world=getWorldPosition()+getWorldOffset();
+        vec4 f=materialParams.flow;
+        vec4 a=materialParams.layer;
+        vec2 q=(world.xz+vec2(f.x*f.z,f.x*f.z*.39))/max(1.,f.y);
+        float n=wePmFbm(q,67.6);
+        float e=wePmValue(q*vec2(3.1,2.7)+vec2(.45,1.8),15.);
+        vec3 cloud=materialParams.silver;
+        float opacity=0.0;
+        if(materialParams.extent.x>.5){
+            vec2 uv=getUV0();
+            float feather=smoothstep(.0,.23,uv.x)*(1.-smoothstep(.77,1.0,uv.x))
+                         *smoothstep(.0,.35,uv.y)*(1.-smoothstep(.68,1.0,uv.y));
+            opacity=feather*a.z*smoothstep(.26,.79,n*.71+e*.29);
+            cloud=mix(materialParams.shadow,cloud,smoothstep(.21,.76,e));
+        }else{
+             float width=clamp(a.y*.26,.06,.21);
+             float threshold=1.-a.x;
+             float density=n*.83+e*.17;
+             // Limit procedural detail once a pixel covers a large fraction of a cloud cell.
+             // Without this, a low camera sees moire/streaks at the outer horizon.
+             float footprint=max(length(dFdx(q)),length(dFdy(q)));
+             float detail=1.-smoothstep(.055,.52,footprint);
+             float distanceM=length(world.xz-materialParams.observer.xz);
+             float veil=1.-exp(-distanceM/max(1.,materialParams.extent.y*.31));
+             float edge=1.-smoothstep(materialParams.extent.y-materialParams.extent.z,materialParams.extent.y,distanceM);
+             float cellOpacity=smoothstep(threshold-width,threshold+width,density);
+             opacity=mix(.77*a.x,cellOpacity,detail)*a.z*edge;
+            // Value-noise gradient supplies the local soft normal; avoid two extra fBm stacks.
+             float nx=wePmValue(q*vec2(3.1,2.7)+vec2(.53,1.8),15.)-e;
+            float ny=wePmValue(q*vec2(3.1,2.7)+vec2(.45,1.88),15.)-e;
+            float heightNormal=clamp(.50+(nx*.71-ny*.9)*9.*detail,.06,.94);
+            cloud=mix(materialParams.shadow,cloud,.36*heightNormal+.64*smoothstep(.30,.80,density));
+             cloud=mix(cloud,mix(materialParams.silver,materialParams.shadow,.26),veil*.67);
+            const vec3 rgb=vec3(.61,.69,.81);
+            vec3 paint=texture(materialParams_nightPaint,world.xz/580.+vec2(f.x*.0041,f.x*.002)).rgb;
+            paint=mix(rgb,paint,materialParams.extent.w);
+            cloud=mix(cloud,materialParams.moon*(.65+.76*mix(rgb,paint,detail)),f.w);
+        }
+        if(materialParams.styleEnabled>.5){
+            WeStyleWeight style=weStyleAt(world);
+            cloud=weStyleInk(style,cloud,1,materialParams.extent.x>.5?.39:.49);
+        }
+        m.baseColor=vec4(cloud*clamp(opacity,0.,1.),clamp(opacity,0.,1.));
+    }
+}

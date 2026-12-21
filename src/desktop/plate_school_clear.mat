@@ -1,0 +1,16 @@
+material {
+    name : PlateSchoolClear,
+    vertexDomain : device,
+    shadingModel : unlit,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    requires : [uv0],
+    variantFilter : [skinning, shadowReceiver, vsm]
+}
+fragment {
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        m.baseColor=vec4(0.0,0.0,0.0,1.0);
+    }
+}

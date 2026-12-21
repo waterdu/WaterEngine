@@ -93,6 +93,8 @@ enum {
     /* The dodge caught an incoming hit inside its perfect window. Presentation
        only: never changes simulation, rollback snapshots or event digests. */
     WE_VISUAL_PERFECT_DODGE = 4u,
+    /* Optional presentation direction; absent providers keep the shared dodge clip. */
+    WE_VISUAL_DODGE_RIGHT = 8u,
     WE_VISUAL_MAX_PROJECTILES = 16
 };
 typedef struct we_visual_projectile_v1 {
@@ -107,6 +109,15 @@ typedef struct we_match_visual_v1 {
 } we_match_visual_v1;
 typedef int32_t (*we_match_read_visual_v1)(void*, we_match_visual_v1*);
 
+/* Optional we_read_match_clock_v1: same authoritative tick/round as frame v1.
+   combat_tick counts gameplay steps; it can hold while tick and network
+   rollback continue. freeze_remaining counts further fixed steps on hold.
+   Readers never apply this display clock to transport or simulation. */
+typedef struct we_match_clock_v1 {
+    uint32_t struct_size, tick, round, combat_tick, freeze_remaining, reserved;
+} we_match_clock_v1;
+typedef int32_t (*we_match_read_clock_v1)(void*, we_match_clock_v1*);
+
 /* Optional export we_read_match_presentation_v2. Does not replace visual v1.
    Stable nonzero event ID (id_hi,id_lo) is unique within a match/round and must
    be identical when an already confirmed event is returned again. No speculative
@@ -118,14 +129,21 @@ typedef int32_t (*we_match_read_visual_v1)(void*, we_match_visual_v1*);
 enum {
     WE_PRESENT_EVENT_HIT = 1u, WE_PRESENT_EVENT_BLOCK = 2u, WE_PRESENT_EVENT_GRAZE = 3u,
     WE_PRESENT_EVENT_PERFECT_DODGE = 4u, WE_PRESENT_EVENT_DODGE = 5u,
-    WE_PRESENT_EVENT_MAX = WE_PRESENT_EVENT_DODGE,
-    WE_PRESENT_EVENT_HAS_POSITION = 1u, WE_PRESENT_MAX_EVENTS = 32
+    WE_PRESENT_EVENT_MELEE_CLASH = 6u,
+    WE_PRESENT_EVENT_MAX = WE_PRESENT_EVENT_MELEE_CLASH,
+    WE_PRESENT_EVENT_HAS_POSITION = 1u,
+    WE_PRESENT_EVENT_CLASH_PROXY = 2u, /* accepted attack-to-hurt proxy, not two-hull witness */
+    WE_PRESENT_EVENT_EARLY_MELEE_COUNTER = 4u, /* existing single confirmed HIT; optional */
+    WE_PRESENT_MAX_EVENTS = 32
 };
 typedef struct we_present_event_v2 {
     uint64_t id_hi, id_lo;
     uint32_t tick, kind, source, target;
     int32_t x, y, z;
     uint32_t flags, action_slot, reserved;
+    /* Only for MELEE_CLASH: reserved packs grade 1..3 [0,7], target
+       action slot [8,15], and two three-bit hull-axis octants [16,21].
+       Position may be absent; never substitute a guessed actor midpoint. */
 } we_present_event_v2;
 typedef struct we_match_presentation_v2 {
     uint32_t struct_size, confirmed_tick, event_count, reserved;
@@ -209,6 +227,17 @@ typedef struct we_match_projectiles_v1 {
     we_projectile_v1 live[WE_PROJECTILE_MAX];
 } we_match_projectiles_v1;
 typedef int32_t (*we_match_read_projectiles_v1)(void*, we_match_projectiles_v1*);
+
+/* Optional we_read_match_projectiles_v2. Same record and semantics as v1,
+   with an independent size-tagged packet. A provider which exports v2
+   must supply its complete supported frame through that export. */
+#define WE_HAS_PROJECTILE_SURFACE_V2 1
+enum { WE_PROJECTILE_MAX_V2=64 };
+typedef struct we_match_projectiles_v2 {
+    uint32_t struct_size, tick, round, count;
+    we_projectile_v1 live[WE_PROJECTILE_MAX_V2];
+} we_match_projectiles_v2;
+typedef int32_t (*we_match_read_projectiles_v2)(void*, we_match_projectiles_v2*);
 
 /* Exported query symbol: we_query_match_v1 */
 #ifdef __cplusplus

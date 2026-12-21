@@ -1,5 +1,6 @@
 #pragma once
 #include "waterengine/runner/match_module.h"
+#include "waterengine/move.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -27,7 +28,9 @@ inline std::vector<MatchReplayStep> load_match_replay(const std::filesystem::pat
     const auto strip_cr = [](std::string& s) { if (!s.empty() && s.back() == '\r') s.pop_back(); };
     if (!std::getline(file, line)) throw std::runtime_error("cannot read replay");
     strip_cr(line);
-    if (line != "WE_MATCH_REPLAY_1") throw std::runtime_error("unsupported match replay header");
+    const unsigned mask=line=="WE_MATCH_REPLAY_1" ? 0x1ffu :
+        line=="WE_MATCH_REPLAY_2" ? waterengine::move::button_mask : 0u;
+    if (!mask) throw std::runtime_error("unsupported match replay header");
     std::vector<MatchReplayStep> out;
     while (std::getline(file, line)) {
         strip_cr(line);
@@ -43,7 +46,7 @@ inline std::vector<MatchReplayStep> load_match_replay(const std::filesystem::pat
                 for (auto& p : step.p) {
                     if (!(row >> p.x >> p.z >> p.held >> p.pressed >> p.released) ||
                         p.x < -127 || p.x > 127 || p.z < -127 || p.z > 127 ||
-                        ((p.held | p.pressed | p.released) & ~uint32_t(0x1ff))) {
+                        ((p.held | p.pressed | p.released) & ~uint32_t(mask))) {
                         throw std::runtime_error("invalid input fields");
                     }
                 }

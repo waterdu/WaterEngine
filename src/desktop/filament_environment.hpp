@@ -104,6 +104,20 @@ public:
     ~FilamentEnvironment() { (void)apply(nullptr); }
 
     [[nodiscard]] bool apply(const waterengine::runner::SceneEnvironment* e);
+    // Hide only the legacy sky renderable while the cycle's far quad is live.
+    void cycle_sky(bool active) {
+        scene_.setSkybox(active?nullptr:skybox_);
+    }
+    void restore_cycle_fog(const std::optional<waterengine::runner::SceneDistanceFog>& f) { set_fog(f); }
+    void cycle_fog(float start_cm,float density,const std::array<float,3>& c) {
+        filament::View::FogOptions opt{};
+        if(density>0.f){
+            opt.enabled=true;opt.color={c[0],c[1],c[2]};opt.distance=start_cm*.01f;
+            opt.density=density;opt.heightFalloff=0.f;opt.cutOffDistance=1.e8f;
+        }
+        view_.setFogOptions(opt);
+        cycle_fog_live_=true;
+    }
     void weather(int start_cm,const waterengine::runner::SceneWeatherSample& sample) {
         set_fog(waterengine::runner::SceneDistanceFog{sample.fog_rgb,start_cm,sample.fog_end_cm});
     }
@@ -119,6 +133,7 @@ private:
     std::optional<waterengine::runner::SceneSkyGradient> active_sky_;
     std::filesystem::path active_sky_asset_;
     std::optional<waterengine::runner::SceneDistanceFog> active_fog_;
+    bool cycle_fog_live_{};
 };
 
 inline void FilamentEnvironment::discard_sky() {
@@ -135,9 +150,18 @@ inline void FilamentEnvironment::discard_sky() {
 
 inline bool FilamentEnvironment::apply(const waterengine::runner::SceneEnvironment* e) {
     using namespace waterengine::runner;
-    const auto sky=e?e->sky_gradient:std::optional<SceneSkyGradient>{};
+    std::optional<SceneSkyGradient> sky=e?e->sky_gradient:std::optional<SceneSkyGradient>{};
     const auto fog=e?e->distance_fog:std::optional<SceneDistanceFog>{};
     if ((sky && !valid_scene_sky(*sky)) || (fog && !valid_scene_fog(*fog))) return false;
+    if (sky && e && e->minute_of_day>=0) {
+        const auto tinted=scene_daylight_sky(*sky,e->minute_of_day);
+        if (tinted.zenith_rgb!=sky->zenith_rgb || tinted.horizon_rgb!=sky->horizon_rgb ||
+            tinted.nadir_rgb!=sky->nadir_rgb) {
+            // Daylight curve changes the procedural skybox colors; skybox is only
+            // rebuilt when the effective gradient changes, not every frame.
+            sky = tinted;
+        }
+    }
     const auto sky_asset=e && e->radiance ? e->radiance->sky : std::filesystem::path{};
     if (sky!=active_sky_ || sky_asset!=active_sky_asset_) {
         filament::Texture* next_cube=nullptr;
@@ -180,7 +204,8 @@ inline bool FilamentEnvironment::apply(const waterengine::runner::SceneEnvironme
     return true;
 }
 inline void FilamentEnvironment::set_fog(const std::optional<waterengine::runner::SceneDistanceFog>& fog) {
-    if (fog!=active_fog_) {
+    if (fog!=active_fog_ || cycle_fog_live_) {
+        cycle_fog_live_=false;
         filament::View::FogOptions options{};
         if (fog) {
             const auto rgb=environment_detail::linear_rgb(fog->color_rgb);
@@ -198,3 +223,4 @@ inline void FilamentEnvironment::set_fog(const std::optional<waterengine::runner
     }
 }
 } // namespace desktop
+

@@ -1,12 +1,14 @@
 #pragma once
 
 #include "waterengine/audio_cue.hpp"
+#include "waterengine/audio/music_director.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <cstdint>
 #include <cmath>
 #include <map>
+#include <span>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -47,6 +49,29 @@ public:
     // Project-scoped audio bank. Names are content, not fixed simulation cue IDs.
     bool load_named_wav(const std::string& id, const std::string& wavPath);
     bool play_named(std::string_view id, float gain = 1.0f);
+    // Adaptive music layers: looping named WAVs mixed in sync with per-layer
+    // linear crossfades. Replaces the requested layer set; omitted layers fade
+    // to silence and are released. Returns false only when no requested layer
+    // can be resolved (names are checked by the caller via has_named).
+    bool has_named(std::string_view id) const { return named_.contains(id); }
+    bool set_music_layers(const std::vector<std::pair<std::string, float>>& layers, int fade_ms);
+    size_t active_layer_count() const { return layers_.size(); }
+    float layer_gain(std::string_view id) const;
+
+    // Beat-synced music direction (E7): horizontal resequencing via quantized
+    // state switches on top of the vertical layer crossfades above, plus one-shot
+    // stingers that briefly duck the music buses.
+    waterengine::audio::MusicDirector& music_director() { return director_; }
+    const waterengine::audio::MusicDirector& music_director() const { return director_; }
+    bool define_music_state(std::string id,
+                            const std::vector<std::pair<std::string, float>>& layers,
+                            int fade_ms = 80);
+    bool set_music_state(std::string_view id,
+                         waterengine::audio::MusicQuantize quantize = waterengine::audio::MusicQuantize::Bar);
+    bool trigger_music_stinger(std::string_view id, float duck_gain = 0.72f, int duck_ms = 260,
+                               waterengine::audio::MusicQuantize quantize =
+                                   waterengine::audio::MusicQuantize::Immediate);
+    float music_duck_gain() const { return duckGain_; }
 
     // Loads an optional intro WAV played once, then loops loopWavPath.
     // Empty introWavPath behaves like load_bgm_wav(loopWavPath). Preserves previous BGM on failure.
@@ -80,7 +105,8 @@ public:
 
     // Drains scheduled cues, mixes active SFX voices + looping BGM with soft clipping,
     // and writes up to count mono f32 samples into out. Returns count if non-silent, else 0.
-    size_t render_mix_samples(float* out, size_t count);
+    size_t render_mix_samples(float* out, size_t count, std::span<const float> story={});
+    bool pump_story(std::span<const float> samples);
 
     // Feeds rendered audio chunks into the SDL3 playback stream.
     void pump();
@@ -96,10 +122,22 @@ private:
         size_t cursor = 0;
         float gain = 1.0f;
     };
+    struct LayerVoice {
+        const std::vector<float>* pcm = nullptr;
+        size_t cursor = 0;
+        float gain = 0.0f, target = 0.0f;
+        int fade_remaining = 0;
+        bool keep = true;
+    };
+    std::vector<LayerVoice> layers_;
 
     void synthesizeBank();
     std::vector<float>& clipForMut(waterengine::audio::AudioCueId id);
     const std::vector<float>& clipFor(waterengine::audio::AudioCueId id) const;
+    void apply_music_event(const waterengine::audio::MusicEvent& event);
+    float next_duck_sample();
+    // Renders active BGM + SFX voices + layers into already-zeroed `out`.
+    bool render_mix_segment(float* out, size_t count, std::span<const float> story);
 
     static constexpr int kSampleRate = 48000;
     static constexpr size_t kChunkSamples = 960; // ~20 ms chunk at 48 kHz
@@ -135,6 +173,11 @@ private:
     float cutoffStep_ = 0.0f, filterGainStep_ = 0.0f;
     size_t filterRampRemaining_ = 0;
     float lowpassState_ = 0.0f;
+    waterengine::audio::MusicDirector director_;
+    float duckGain_ = 1.0f;
+    float duckTriggerGain_ = 1.0f;
+    size_t duckHoldRemaining_ = 0;
+    std::vector<float> duckScratch_;
 };
 
 } // namespace desktop

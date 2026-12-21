@@ -1,0 +1,578 @@
+material {
+    name : WaterEngineScreenVfx,
+    shadingModel : unlit,
+    blending : opaque,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    parameters : [
+        { type : sampler2d, name : sceneColor },
+        { type : sampler2d, name : sceneDepth },
+        { type : sampler2d, name : earlierExposure },
+        { type : float, name : objectExposureWeight },
+        { type : sampler2d, name : volumeAtlas },
+        { type : sampler2d, name : lensLut },
+        { type : sampler2d, name : gradeLut },
+        { type : float4, name : cameraOrigin },
+        { type : float4, name : cameraRightAxis },
+        { type : float4, name : cameraUpAxis },
+        { type : float4, name : cameraFwdAxis },
+        { type : float4, name : cameraLens },
+        { type : float4, name : volMinA },
+        { type : float4, name : volMinB },
+        { type : float4, name : volMinC },
+        { type : float4, name : volMinD },
+        { type : float4, name : volMaxA },
+        { type : float4, name : volMaxB },
+        { type : float4, name : volMaxC },
+        { type : float4, name : volMaxD },
+        { type : float4, name : volColorA },
+        { type : float4, name : volColorB },
+        { type : float4, name : volColorC },
+        { type : float4, name : volColorD },
+        { type : float4, name : volNoiseA },
+        { type : float4, name : volNoiseB },
+        { type : float4, name : volNoiseC },
+        { type : float4, name : volNoiseD },
+        { type : float4, name : volShapeA },
+        { type : float4, name : volShapeB },
+        { type : float4, name : volShapeC },
+        { type : float4, name : volShapeD },
+        { type : float4, name : volDetailA },
+        { type : float4, name : volDetailB },
+        { type : float4, name : volDetailC },
+        { type : float4, name : volDetailD },
+        { type : float4, name : filmA },
+        { type : float4, name : filmB },
+        { type : float4, name : lensA },
+        { type : float4, name : lensB },
+        { type : float4, name : groundFogA },
+        { type : float4, name : groundFogB },
+        { type : float4, name : groundFogC },
+        { type : float4, name : gradeA },
+        { type : float4, name : gradeB },
+        { type : float4, name : gradeC },
+        { type : mat4, name : prevViewProjection },
+        { type : float4, name : motionA },
+        { type : float4, name : motionB },
+        { type : float4, name : bloomA },
+        { type : float4, name : bloomB },
+        { type : float4, name : waterMediumBox },
+        { type : float4, name : waterMediumColor },
+        { type : float4, name : bloomC }
+    ]
+}
+
+fragment {
+    vec3 sample_scene_exposure(vec2 uv) {
+        vec3 now = textureLod(materialParams_sceneColor, uv, 0.0).rgb;
+        if (materialParams.objectExposureWeight > 0.0) {
+            vec3 older = textureLod(materialParams_earlierExposure, uv, 0.0).rgb;
+            return mix(now, older, materialParams.objectExposureWeight);
+        }
+        return now;
+    }
+    float hash13(vec3 p3) {
+        p3 = fract(p3 * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+    }
+    float vnoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
+        float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
+        float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
+        float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
+        float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
+        float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
+        float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
+        float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+        return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+                   mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+    }
+    float fbm3(vec3 p) {
+        return 0.52 * vnoise(p) + 0.30 * vnoise(p * 2.03 + vec3(7.1, 3.3, 5.7)) +
+               0.18 * vnoise(p * 4.11 + vec3(13.7, 9.2, 2.9));
+    }
+    vec3 fire_ramp(float t) {
+        t = clamp(t, 0.0, 1.0);
+        vec3 c0 = vec3(0.16, 0.010, 0.0);
+        vec3 c1 = vec3(1.0, 0.19, 0.025);
+        vec3 c2 = vec3(1.0, 0.60, 0.21);
+        vec3 c3 = vec3(1.0, 0.95, 0.84);
+        if (t < 0.34) return mix(c0, c1, t / 0.34);
+        if (t < 0.70) return mix(c1, c2, (t - 0.34) / 0.36);
+        return mix(c2, c3, (t - 0.70) / 0.30);
+    }
+    vec4 sample_volume_slice(vec2 uv, float slice) {
+        float tx = mod(slice, 8.0);
+        float ty = floor(slice / 8.0);
+        vec2 auv = (vec2(tx, ty) + (clamp(uv, 0.0, 1.0) * 255.0 + 0.5) / 256.0) / vec2(8.0, 8.0);
+        return textureLod(materialParams_volumeAtlas, auv, 0.0);
+    }
+    vec4 sample_volume_field(vec3 tq) {
+        float sw = clamp(tq.z, 0.0, 1.0) * 63.0;
+        float s0 = floor(sw);
+        float s1 = min(s0 + 1.0, 63.0);
+        float fw = sw - s0;
+        vec4 a = sample_volume_slice(tq.xy, s0);
+        vec4 b = sample_volume_slice(tq.xy, s1);
+        return mix(a, b, fw);
+    }
+    vec3 apply_textured_volume(vec3 scene, vec3 origin, vec3 dir, float tScene, vec3 bmin, float stepsF,
+                               vec3 bmax, float absorption, vec3 color, float emission, vec4 noise, vec4 shape,
+                               float smokeAbs, float selfShadow, vec4 detail) {
+        int steps = clamp(int(stepsF + 0.5), 1, 64);
+        vec3 invDir = 1.0 / (dir + vec3(1e-6));
+        vec3 t0v = (bmin - origin) * invDir;
+        vec3 t1v = (bmax - origin) * invDir;
+        vec3 tsm = min(t0v, t1v);
+        vec3 tbg = max(t0v, t1v);
+        float tn = max(max(max(tsm.x, tsm.y), tsm.z), 0.0);
+        float tf = min(min(min(tbg.x, tbg.y), tbg.z), tScene);
+        if (tf <= tn) return scene;
+        float dt = (tf - tn) / float(steps);
+        float jitter = hash13(vec3(gl_FragCoord.xy, noise.y * 17.0 + 3.0));
+        vec3 center = 0.5 * (bmin + bmax);
+        vec3 halfExtent = max(0.5 * (bmax - bmin), vec3(0.001));
+        float ang = noise.z * 0.20 + noise.y * 0.31;
+        float ca = cos(ang), sa = sin(ang);
+        // volume-fx-v3: swirl is encoded above the textured flag in shape.z
+        // (1.0..1.3 => 0..3.0), and core_power replaces noise.x on this path.
+        float swirl = shape.z > 0.5 ? (shape.z - 1.0) * 10.0 : 0.0;
+        float corePower = max(noise.x, 0.01);
+        bool v3 = detail.x > 0.0001 || detail.w > 0.0001 || swirl > 0.001 ||
+                  abs(corePower - 1.0) > 0.005;
+        vec3 ldir = normalize(vec3(-0.45, 0.70, 0.32));
+        float trans = 1.0;
+        vec3 acc = vec3(0.0);
+        for (int s = 0; s < 64; ++s) {
+            if (s >= steps) break;
+            float t = tn + (float(s) + jitter) * dt;
+            vec3 p = origin + dir * t;
+            vec3 q = (p - center) / halfExtent;
+            float r = length(q);
+            float outer = 1.0 - smoothstep(1.0 - clamp(shape.x, 0.05, 0.95), 1.0, r);
+            float inner = smoothstep(shape.y, shape.y + 0.28, r);
+            outer *= inner;
+            if (outer <= 0.002) continue;
+            vec3 tq;
+            if (v3) {
+                float radXZ = length(q.xz);
+                float angS = ang + swirl * 0.45 * noise.z / (0.35 + radXZ);
+                float cs = cos(angS), ss = sin(angS);
+                vec3 rq = vec3(q.x * cs - q.z * ss, q.y, q.x * ss + q.z * cs);
+                tq = rq * 0.5 + 0.5;
+                if (detail.w > 0.0001) {
+                    // Cheap trig domain warp (no noise taps in the hot loop).
+                    vec3 wv = vec3(sin(rq.y * 3.3 + noise.y * 1.7 + noise.z * 0.5),
+                                   sin(rq.z * 2.9 + noise.z * 2.1),
+                                   sin(rq.x * 3.1 - noise.z * 1.3 + noise.y * 0.9));
+                    tq = clamp(tq + wv * detail.w * 0.18, 0.0, 1.0);
+                }
+            } else {
+                vec3 rq = vec3(q.x * ca - q.z * sa, q.y, q.x * sa + q.z * ca);
+                tq = rq * 0.5 + 0.5;
+            }
+            vec4 tex = sample_volume_field(tq);
+            float eD = tex.r * outer;
+            float temperature = clamp(tex.g, 0.0, 1.0);
+            float smoke = tex.b * outer;
+            if (v3 && detail.x > 0.0001) {
+                float sc = max(detail.y, 0.25) * 3.2;
+                float ph = noise.z * max(detail.z, 0.0) * 0.35 + noise.y * 0.07;
+                vec3 np = tq * sc;
+                float n1 = vnoise(np + vec3(0.0, ph * 0.37, ph * 0.21));
+                float n2 = vnoise(np * 1.87 + vec3(ph * 0.31, 7.3, -ph * 0.27));
+                float dn = 0.58 * n1 + 0.42 * n2;
+                float keep = mix(1.0, smoothstep(0.26, 0.74, dn), detail.x);
+                eD *= keep;
+                float smokeMask = smoothstep(0.22, 0.76, 0.46 * n2 + 0.54 * n1);
+                smoke *= mix(1.0, smokeMask, detail.x);
+            }
+            if (eD + smoke < 0.002) continue;
+            float lit = 1.0;
+            if (selfShadow > 0.001) {
+                vec3 s1 = sample_volume_field(clamp(tq + ldir * 0.055, 0.0, 1.0)).rgb;
+                vec3 s2 = sample_volume_field(clamp(tq + ldir * 0.110, 0.0, 1.0)).rgb;
+                vec3 s3 = sample_volume_field(clamp(tq + ldir * 0.165, 0.0, 1.0)).rgb;
+                float occ = (s1.b * 0.7 + s1.r * 0.25) + (s2.b + s2.r * 0.25) + (s3.b + s3.r * 0.25);
+                if (v3) {
+                    vec3 s4 = sample_volume_field(clamp(tq + ldir * 0.220, 0.0, 1.0)).rgb;
+                    vec3 s5 = sample_volume_field(clamp(tq + ldir * 0.275, 0.0, 1.0)).rgb;
+                    occ += (s4.b * 0.85 + s4.r * 0.20) + (s5.b * 0.70 + s5.r * 0.15);
+                    lit = exp(-selfShadow * occ * 0.52);
+                } else {
+                    lit = exp(-selfShadow * occ * 0.85);
+                }
+            }
+            vec3 emitCol = fire_ramp(temperature);
+            float sigma = eD * absorption * 0.35 + smoke * smokeAbs;
+            float coreE = v3 ? pow(max(eD, 0.0), corePower) : eD;
+            vec3 emit = emitCol * coreE * emission * lit;
+            vec3 scatter = vec3(0.24, 0.165, 0.115) * smoke * (0.55 + 0.85 * temperature)
+                           * (0.25 + 0.75 * lit) * emission * 0.14;
+            float att = exp(-sigma * dt);
+            acc += trans * (emit + scatter) * dt;
+            trans *= att;
+            if (trans < 0.01) break;
+        }
+        return scene * trans + acc;
+    }
+    vec3 apply_volume(vec3 scene, vec3 origin, vec3 dir, float tScene, vec3 bmin, float stepsF,
+                      vec3 bmax, float absorption, vec3 color, float emission, vec4 noise, vec4 shape) {
+        int steps = clamp(int(stepsF + 0.5), 1, 64);
+        vec3 invDir = 1.0 / (dir + vec3(1e-6));
+        vec3 t0v = (bmin - origin) * invDir;
+        vec3 t1v = (bmax - origin) * invDir;
+        vec3 tsm = min(t0v, t1v);
+        vec3 tbg = max(t0v, t1v);
+        float tn = max(max(max(tsm.x, tsm.y), tsm.z), 0.0);
+        float tf = min(min(min(tbg.x, tbg.y), tbg.z), tScene);
+        if (tf <= tn) return scene;
+        float dt = (tf - tn) / float(steps);
+        float jitter = hash13(vec3(gl_FragCoord.xy, noise.y * 17.0 + 3.0));
+        vec3 center = 0.5 * (bmin + bmax);
+        vec3 halfExtent = max(0.5 * (bmax - bmin), vec3(0.001));
+        float trans = 1.0;
+        vec3 acc = vec3(0.0);
+        for (int s = 0; s < 64; ++s) {
+            if (s >= steps) break;
+            float t = tn + (float(s) + jitter) * dt;
+            vec3 p = origin + dir * t;
+            vec3 q = (p - center) / halfExtent;
+            float r = length(q);
+            float outer = 1.0 - smoothstep(1.0 - clamp(shape.x, 0.05, 0.95), 1.0, r);
+            float inner = smoothstep(shape.y, shape.y + 0.28, r);
+            float radial = outer * inner;
+            if (radial <= 0.0005) continue;
+            vec3 drift = vec3(noise.z * 0.34, noise.z * 0.11, -noise.z * 0.23);
+            float n = fbm3(p * noise.x + drift + vec3(noise.y * 3.17));
+            float density = radial * smoothstep(0.18, 0.82, n) * absorption;
+            float sigma = density;
+            float emit = emission * density * (0.35 + 0.65 * n);
+            float att = exp(-sigma * dt);
+            acc += trans * color * emit * dt;
+            trans *= att;
+            if (trans < 0.01) break;
+        }
+        return scene * trans + acc;
+    }
+    // W16-b: ground-hugging fog slab clipped to the scene depth, with animated
+    // horizontal noise advection and an exponential vertical falloff.
+    vec3 apply_ground_fog(vec3 scene, vec3 origin, vec3 dir, float tScene) {
+        float baseY = materialParams.groundFogA.y;
+        float height = max(materialParams.groundFogA.z, 0.01);
+        float density = materialParams.groundFogA.w;
+        float topY = baseY + height;
+        float maxDist = materialParams.groundFogB.w;
+        float tmax = min(tScene, maxDist > 0.001 ? maxDist : tScene);
+        float tmin = 0.0;
+        if (abs(dir.y) < 0.0001) {
+            if (origin.y < baseY || origin.y > topY) return scene;
+        } else {
+            float ta = (baseY - origin.y) / dir.y;
+            float tb = (topY - origin.y) / dir.y;
+            tmin = max(tmin, min(ta, tb));
+            tmax = min(tmax, max(ta, tb));
+        }
+        if (tmax <= tmin) return scene;
+        int steps = clamp(int(materialParams.groundFogC.z + 0.5), 4, 32);
+        float dt = (tmax - tmin) / float(steps);
+        float jitter = hash13(vec3(gl_FragCoord.xy, 17.0));
+        float scale = max(materialParams.groundFogC.x, 0.01);
+        float adv = materialParams.groundFogC.y;
+        float exponent = mix(4.0, 1.2, clamp(materialParams.groundFogC.w, 0.0, 1.0));
+        vec3 drift = vec3(adv * 0.35, adv * 0.05, -adv * 0.22);
+        vec3 fogColor = materialParams.groundFogB.rgb;
+        float trans = 1.0;
+        vec3 acc = vec3(0.0);
+        for (int s = 0; s < 32; ++s) {
+            if (s >= steps) break;
+            float t = tmin + (float(s) + jitter) * dt;
+            vec3 p = origin + dir * t;
+            float h = clamp((p.y - baseY) / height, 0.0, 1.0);
+            float vertical = pow(max(1.0 - h, 0.0), exponent);
+            if (vertical <= 0.002) continue;
+            vec3 q = p * scale + drift;
+            float n = 0.65 * vnoise(q) + 0.35 * vnoise(q * 2.03 + vec3(7.1, 3.3, 5.7));
+            float wisp = smoothstep(0.24, 0.76, n);
+            float sigma = density * vertical * mix(0.35, 1.0, wisp);
+            float att = exp(-sigma * dt);
+            acc += trans * fogColor * (1.0 - att) * 0.86;
+            trans *= att;
+            if (trans < 0.01) break;
+        }
+        return scene * trans + acc;
+    }
+    // W16-c: linear-HDR stage grade before Filament tonemapping.
+    vec3 apply_stage_grade(vec3 c, vec4 a, vec4 b) {
+        c = max(c, vec3(0.0));
+        float temp = clamp(a.y, -1.0, 1.0);
+        float tint = clamp(a.z, -1.0, 1.0);
+        vec3 balance = vec3(1.0 + 0.22 * temp, 1.0, 1.0 - 0.22 * temp);
+        balance.g *= (1.0 - 0.08 * tint);
+        balance.r *= (1.0 + 0.04 * tint);
+        balance.b *= (1.0 + 0.04 * tint);
+        c *= max(balance, vec3(0.01));
+        float contrast = max(a.w, 0.05);
+        c = vec3(0.18) * pow(max(c, vec3(0.0)) / vec3(0.18), vec3(contrast));
+        float sat = max(b.x, 0.0);
+        float luma0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        // W2 stylized grade presets (b.y: 0 none, 1 filmic, 2 rainy, 3 paper, 4 animation).
+        if (b.y > 1.5 && b.y < 2.5) {
+            c = mix(c, vec3(luma0) * vec3(0.78, 0.92, 1.08), 0.34);
+            c *= vec3(0.90, 0.97, 1.08);
+        } else if (b.y > 2.5 && b.y < 3.5) {
+            c = mix(vec3(luma0), c, 0.42) * vec3(1.10, 1.03, 0.86);
+            c = pow(max(c, vec3(0.0)), vec3(0.90));
+        } else if (b.y > 3.5) {
+            c = pow(max(c, vec3(0.0)), vec3(0.86)) * vec3(1.05, 1.01, 1.03);
+        } else if (b.y > 0.5) {
+            float splitT = smoothstep(0.10, 0.85, luma0);
+            vec3 shadows = vec3(0.94, 0.99, 1.07);
+            vec3 highs = vec3(1.07, 1.02, 0.94);
+            c *= mix(shadows, highs, splitT);
+        }
+        // W2 external 3D LUT strip (.wegclut, sRGB-encoded RGBA8, blue-major tiles).
+        if (materialParams.gradeC.x > 0.5) {
+            float gs = max(materialParams.gradeC.z, 2.0);
+            vec3 lc = clamp(c, 0.0, 1.0);
+            float fb = lc.b * gs - 0.5;
+            float b0 = floor(fb);
+            float bf = fb - b0;
+            float b1 = clamp(b0 + 1.0, 0.0, gs - 1.0);
+            b0 = clamp(b0, 0.0, gs - 1.0);
+            float gy = (0.5 + lc.g * (gs - 1.0)) / gs;
+            float gx0 = (b0 * gs + 0.5 + lc.r * (gs - 1.0)) / (gs * gs);
+            float gx1 = (b1 * gs + 0.5 + lc.r * (gs - 1.0)) / (gs * gs);
+            vec3 m0 = pow(max(textureLod(materialParams_gradeLut, vec2(gx0, gy), 0.0).rgb, vec3(0.0)), vec3(2.2));
+            vec3 m1 = pow(max(textureLod(materialParams_gradeLut, vec2(gx1, gy), 0.0).rgb, vec3(0.0)), vec3(2.2));
+            vec3 mapped = mix(m0, m1, clamp(bf, 0.0, 1.0));
+            c = mix(c, mapped, clamp(materialParams.gradeC.y, 0.0, 1.0));
+        }
+        c = mix(vec3(luma0), c, vec3(sat));
+        return max(c, vec3(0.0));
+    }
+    // W16-d: previous-frame VP reprojection along the current ray's scene depth.
+    // motionA = {enabled, shutter_fraction, samples, max_blur_px};
+    // motionB = {history_valid, viewport_w, viewport_h, 0}.
+    vec3 apply_motion_blur(vec3 scene, vec2 baseScreen, vec3 origin, vec3 dir, float rawDepth, float tScene) {
+        float shutter = clamp(materialParams.motionA.y, 0.0, 1.0);
+        float maxPx = max(materialParams.motionA.w, 0.001);
+        float reprojT = rawDepth > 0.0000001 ? min(tScene, 100000.0) : 100000.0;
+        vec4 clip = materialParams.prevViewProjection * vec4(origin + dir * reprojT, 1.0);
+        if (clip.w <= 0.00001) return scene;
+        vec2 prevScreen = clip.xy / clip.w * 0.5 + 0.5;
+        vec2 delta = (prevScreen - baseScreen) * shutter;
+        vec2 res = max(materialParams.motionB.yz, vec2(1.0));
+        float len = length(delta * res);
+        if (len < 0.05) return scene;
+        if (len > maxPx) delta *= maxPx / len;
+        int n = clamp(int(materialParams.motionA.z + 0.5), 2, 16);
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < 16; ++i) {
+            if (i >= n) break;
+            float t = (float(i) + 0.5) / float(n);
+            vec2 s = clamp(baseScreen + delta * t, vec2(0.0), vec2(1.0));
+            acc += sample_scene_exposure(uvToRenderTargetUV(s));
+        }
+        return acc / float(n);
+    }
+    // W16-e: dual-channel threshold bloom. bloomA = {enabled, threshold, knee, intensity};
+    // bloomB = {core_radius_px, halo_radius_px, halo_percent, 0};
+    // bloomC = {viewport_w, viewport_h, 0, 0}.
+    vec3 bright_extract(vec3 c, float thr, float knee) {
+        float br = max(max(c.r, c.g), c.b);
+        float soft = clamp(br - thr + knee, 0.0, 2.0 * knee);
+        soft = soft * soft / (4.0 * knee + 0.0001);
+        float contrib = max(soft, br - thr) / max(br, 0.0001);
+        return min(c * clamp(contrib, 0.0, 1.0), vec3(3.0));
+    }
+    vec3 apply_threshold_bloom(vec3 scene, vec2 baseScreen) {
+        float thr = max(materialParams.bloomA.y, 0.0);
+        float knee = max(materialParams.bloomA.z, 0.0);
+        vec2 res = max(materialParams.bloomC.xy, vec2(1.0));
+        float coreR = max(materialParams.bloomB.x, 1.0);
+        float haloR = max(materialParams.bloomB.y, 2.0);
+        float haloW = max(materialParams.bloomB.z, 0.0);
+        const float ga = 2.39996323;
+        vec3 core = vec3(0.0);
+        float cw = 0.0;
+        for (int k = 0; k < 12; ++k) {
+            float f = (float(k) + 0.5) / 12.0;
+            float r = sqrt(f) * coreR;
+            float a = float(k) * ga;
+            vec2 s = clamp(baseScreen + vec2(cos(a), sin(a)) * r / res, vec2(0.0), vec2(1.0));
+            float w = exp(-2.2 * f);
+            core += bright_extract(sample_scene_exposure(uvToRenderTargetUV(s)), thr, knee) * w;
+            cw += w;
+        }
+        core /= max(cw, 0.0001);
+        vec3 halo = vec3(0.0);
+        float hw = 0.0;
+        float jitter = hash13(vec3(gl_FragCoord.xy, 5.7)) * 0.6;
+        for (int k = 0; k < 32; ++k) {
+            float f = (float(k) + 0.5) / 32.0;
+            float r = sqrt(f) * haloR;
+            float a = float(k) * ga + 1.1 + jitter;
+            vec2 s = clamp(baseScreen + vec2(cos(a), sin(a)) * r / res, vec2(0.0), vec2(1.0));
+            float w = exp(-1.9 * f);
+            halo += bright_extract(sample_scene_exposure(uvToRenderTargetUV(s)), thr, knee) * w;
+            hw += w;
+        }
+        halo /= max(hw, 0.0001);
+        return scene + (core + halo * haloW) * materialParams.bloomA.w;
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        highp vec3 screen3 = getNormalizedViewportCoord();
+        highp vec2 screen = screen3.xy;
+        highp vec2 sampleScreen = screen;
+        highp vec2 volumeScreen = screen;
+        float ringGain = 0.0;
+        float thinRing = 0.0;
+        float shadowMix = 0.0;
+        bool bendVolumes = true;
+        float aspect = max(materialParams.cameraLens.x, 0.001) / max(materialParams.cameraLens.y, 0.001);
+        if (materialParams.lensA.x > 0.5) {
+            vec2 anchor = materialParams.lensA.yz;
+            float radius = max(materialParams.lensA.w, 0.001);
+            vec2 da = vec2((screen.x - anchor.x) * aspect, screen.y - anchor.y);
+            float rlen = length(da);
+            float rho = rlen / radius;
+            if (rho < 1.0) {
+                vec4 lut = textureLod(materialParams_lensLut, vec2(clamp(rho, 0.0, 1.0), 0.5), 0.0);
+                float strength = materialParams.lensB.x;
+                float edge = clamp(materialParams.lensB.y, 0.001, 0.9);
+                float fade = 1.0 - smoothstep(1.0 - edge, 1.0, rho);
+                vec2 dir2 = rlen > 0.0001 ? da / rlen : vec2(0.0);
+                float disp = lut.r * strength * radius * fade;
+                vec2 off = dir2 * disp;
+                // lens-ray-v2: lensB.z packs widthPercent*100 + flags
+                // (bit0 = bend_volume, bit1 = thin_ring). Old projects decode
+                // to bend=true, thin=false and keep the v1 path bit-for-bit.
+                float lensPack = materialParams.lensB.z;
+                float widthPercent = floor(lensPack * 0.01 + 0.01);
+                float flags = lensPack - widthPercent * 100.0;
+                int flagBits = int(floor(flags + 0.5));
+                bendVolumes = mod(float(flagBits), 10.0) >= 0.5;
+                bool thin = flagBits >= 10;
+                sampleScreen = screen + vec2(off.x / aspect, off.y);
+                if (bendVolumes) volumeScreen = sampleScreen;
+                shadowMix = lut.g;
+                if (!thin) {
+                    ringGain = lut.b * strength;
+                } else {
+                    float rb = clamp(lut.b / 0.62, 0.0, 1.0);
+                    float p = clamp(360.0 / max(widthPercent, 50.0), 0.35, 7.0);
+                    thinRing = pow(rb, p) * strength * materialParams.lensB.w;
+                }
+            }
+        }
+        sampleScreen = clamp(sampleScreen, vec2(0.0), vec2(1.0));
+        volumeScreen = clamp(volumeScreen, vec2(0.0), vec2(1.0));
+        highp vec2 uv = uvToRenderTargetUV(sampleScreen.xy);
+        highp vec2 volumeUv = uvToRenderTargetUV(volumeScreen.xy);
+        vec3 scene = sample_scene_exposure(uv);
+        float rawDepth = textureLod(materialParams_sceneDepth, bendVolumes ? uv : volumeUv, 0.0).r;
+        vec3 origin = materialParams.cameraOrigin.xyz;
+        // Screen-space pass uses an orthographic quad camera, so rebuild the main
+        // perspective ray from the camera basis and lens tangents passed by the CPU.
+        vec2 ndc = volumeScreen * 2.0 - 1.0;
+        vec3 fwd = materialParams.cameraFwdAxis.xyz;
+        float tanX = max(materialParams.cameraLens.x, 0.0001);
+        float tanY = max(materialParams.cameraLens.y, 0.0001);
+        vec3 dir = normalize(fwd + materialParams.cameraRightAxis.xyz * ndc.x * tanX +
+                             materialParams.cameraUpAxis.xyz * ndc.y * tanY);
+        float tScene = 1e9;
+        if (rawDepth > 0.0000001) {
+            float zn = max(materialParams.cameraLens.z, 0.0001);
+            float zf = max(materialParams.cameraLens.w, zn + 0.001);
+            // Filament clear depth is 0 (reverse-Z far) and near is 1.
+            float viewDepth = zf / (1.0 + rawDepth * (zf - zn) / zn);
+            tScene = viewDepth / max(dot(dir, fwd), 0.05);
+        }
+        if (materialParams.motionA.x > 0.5 && materialParams.motionB.x > 0.5) {
+            scene = apply_motion_blur(scene, sampleScreen, origin, dir, rawDepth, tScene);
+        }
+        vec4 minA = materialParams.volMinA, minB = materialParams.volMinB;
+        vec4 minC = materialParams.volMinC, minD = materialParams.volMinD;
+        vec4 maxA = materialParams.volMaxA, maxB = materialParams.volMaxB;
+        vec4 maxC = materialParams.volMaxC, maxD = materialParams.volMaxD;
+        vec4 colA = materialParams.volColorA, colB = materialParams.volColorB;
+        vec4 colC = materialParams.volColorC, colD = materialParams.volColorD;
+        vec4 noiA = materialParams.volNoiseA, noiB = materialParams.volNoiseB;
+        vec4 noiC = materialParams.volNoiseC, noiD = materialParams.volNoiseD;
+        vec4 shpA = materialParams.volShapeA, shpB = materialParams.volShapeB;
+        vec4 shpC = materialParams.volShapeC, shpD = materialParams.volShapeD;
+        vec4 detA = materialParams.volDetailA, detB = materialParams.volDetailB;
+        vec4 detC = materialParams.volDetailC, detD = materialParams.volDetailD;
+        bool any = minA.w > 0.5 || minB.w > 0.5 || minC.w > 0.5 || minD.w > 0.5;
+        if (shadowMix > 0.5) {
+            scene = vec3(0.0);
+        } else if (any) {
+            if (minA.w > 0.5) scene = shpA.z > 0.5 ? apply_textured_volume(scene, origin, dir, tScene, minA.xyz, minA.w, maxA.xyz, maxA.w, colA.rgb, colA.w, noiA, shpA, shpA.w, noiA.w, detA) : apply_volume(scene, origin, dir, tScene, minA.xyz, minA.w, maxA.xyz, maxA.w, colA.rgb, colA.w, noiA, shpA);
+            if (minB.w > 0.5) scene = shpB.z > 0.5 ? apply_textured_volume(scene, origin, dir, tScene, minB.xyz, minB.w, maxB.xyz, maxB.w, colB.rgb, colB.w, noiB, shpB, shpB.w, noiB.w, detB) : apply_volume(scene, origin, dir, tScene, minB.xyz, minB.w, maxB.xyz, maxB.w, colB.rgb, colB.w, noiB, shpB);
+            if (minC.w > 0.5) scene = shpC.z > 0.5 ? apply_textured_volume(scene, origin, dir, tScene, minC.xyz, minC.w, maxC.xyz, maxC.w, colC.rgb, colC.w, noiC, shpC, shpC.w, noiC.w, detC) : apply_volume(scene, origin, dir, tScene, minC.xyz, minC.w, maxC.xyz, maxC.w, colC.rgb, colC.w, noiC, shpC);
+            if (minD.w > 0.5) scene = shpD.z > 0.5 ? apply_textured_volume(scene, origin, dir, tScene, minD.xyz, minD.w, maxD.xyz, maxD.w, colD.rgb, colD.w, noiD, shpD, shpD.w, noiD.w, detD) : apply_volume(scene, origin, dir, tScene, minD.xyz, minD.w, maxD.xyz, maxD.w, colD.rgb, colD.w, noiD, shpD);
+        }
+        if (shadowMix <= 0.5 && materialParams.groundFogA.x > 0.5) {
+            scene = apply_ground_fog(scene, origin, dir, tScene);
+        }
+        if (materialParams.waterMediumColor.w>0.0) {
+            vec4 box=materialParams.waterMediumBox;
+            vec2 edge=box.xz + sign(dir.xz)*box.w;
+            vec2 bound=vec2(abs(dir.x)>.0001 ? (edge.x-origin.x)/dir.x : 1e6,
+                            abs(dir.z)>.0001 ? (edge.y-origin.z)/dir.z : 1e6);
+            float top=dir.y>.0001 ? (box.y-origin.y)/dir.y : 1e6;
+            float dist=clamp(min(min(bound.x,bound.y),min(top,tScene)),0.0,34.0);
+            float density=materialParams.waterMediumColor.w;
+            vec3 transmittance=exp(-dist*density*vec3(.29,.15,.085));
+            scene=scene*transmittance + materialParams.waterMediumColor.rgb*(1.0-transmittance)*.74;
+        }
+        scene += scene * ringGain * 0.85 + vec3(1.0, 0.82, 0.58) * ringGain * 0.085;
+        if (thinRing > 0.0) scene += vec3(1.0, 0.80, 0.56) * thinRing * 0.55;
+        if (materialParams.gradeA.x > 0.5) {
+            scene = apply_stage_grade(scene, materialParams.gradeA, materialParams.gradeB);
+        }
+        if (materialParams.bloomA.x > 0.5) {
+            scene = apply_threshold_bloom(scene, sampleScreen);
+        }
+        if (materialParams.filmA.x > 0.5) {
+            vec3 col = scene;
+            float hal = materialParams.filmB.x;
+            if (hal > 0.001) {
+                float thr = materialParams.filmB.y;
+                vec3 halo = vec3(0.0);
+                vec2 texel = vec2(1.0 / 1280.0, 1.0 / 720.0);
+                for (int k = 0; k < 8; ++k) {
+                    float a = float(k) * 0.785398;
+                    vec2 off = vec2(cos(a), sin(a)) * (0.004 + 0.006 * float(k % 2));
+                    vec3 c = sample_scene_exposure(uv + off);
+                    halo += max(c - vec3(thr), vec3(0.0));
+                }
+                col += vec3(1.0, 0.32, 0.10) * halo * hal * 0.045;
+            }
+            float roll = materialParams.filmB.z;
+            if (roll > 0.001) {
+                vec3 over = max(col - vec3(0.62), vec3(0.0));
+                col = mix(col, col - over * roll * 0.45, 1.0);
+            }
+            float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            float gsize = max(materialParams.filmA.z, 0.5);
+            float phase = materialParams.filmB.w * 7.31;
+            float g1 = hash13(vec3(floor(gl_FragCoord.xy / gsize), phase)) - 0.5;
+            float g2 = hash13(vec3(floor(gl_FragCoord.xy / (gsize * 1.73)) + 5.3, phase * 1.7 + 2.1)) - 0.5;
+            float weight = mix(0.38, 1.0, smoothstep(0.0, 0.55, luma));
+            col += (g1 + g2) * materialParams.filmA.y * 0.16 * weight;
+            float dither = hash13(vec3(gl_FragCoord.xy, phase * 3.7 + gl_FragCoord.x * 0.37)) - 0.5;
+            col += dither * (materialParams.filmA.w * 2.0 / 255.0);
+            scene = max(col, vec3(0.0));
+        }
+        material.baseColor = vec4(scene, 1.0);
+    }
+}

@@ -1,11 +1,18 @@
 #pragma once
 
+#include "waterengine/bitmap_text.hpp"
 #include "waterengine/guide_config.hpp"
+#include "waterengine/level/level_manifest.hpp"
+#include "waterengine/walker.hpp"
+#include "waterengine/vfx/flow_ribbon.hpp"
+#include "waterengine/vfx/effect_track.hpp"
 #include "waterengine/script_api_generated.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -22,6 +29,19 @@ inline constexpr std::string_view kLuaVersion = api::kPinnedLuaVersion;
 
 // Shared by project manifests and the Lua image binding; validates IDs, not file paths.
 bool valid_ui_image_id(std::string_view id) noexcept;
+
+// Dynamic text textures use the reserved UI image asset form "text:<handle>".
+// Returns nullopt for any other id (or a malformed/non-positive handle).
+inline std::optional<uint32_t> ui_text_texture_handle(std::string_view asset) noexcept {
+    if (!asset.starts_with("text:") || asset.size() <= 5) return std::nullopt;
+    uint64_t value = 0;
+    for (const char c : asset.substr(5)) {
+        if (c < '0' || c > '9') return std::nullopt;
+        value = value * 10u + uint64_t(c - '0');
+        if (value > UINT32_MAX) return std::nullopt;
+    }
+    return value ? std::optional<uint32_t>(uint32_t(value)) : std::nullopt;
+}
 
 struct HostLimits {
     size_t max_memory_bytes = 2u * 1024u * 1024u; // 2 MiB
@@ -73,6 +93,48 @@ struct AudioCueCommand {
 
     bool operator==(const AudioCueCommand&) const = default;
 };
+struct ScreenshotStyle {
+    bool framed = false;
+    std::string caption;
+    int border_percent = 3, band_percent = 0, caption_size_px = 0;
+    uint32_t border_rgb = 0xffffff, band_rgb = 0x101418, caption_rgb = 0xffffff;
+    bool operator==(const ScreenshotStyle&) const = default;
+};
+struct AudioLayer {
+    std::string id;
+    float volume = 1.0f;
+    bool operator==(const AudioLayer&) const = default;
+};
+struct AudioLayerState {
+    std::vector<AudioLayer> layers;
+    int fade_ms = 0;
+    bool active = false;
+    bool operator==(const AudioLayerState&) const = default;
+};
+struct MusicBeatStateDef {
+    std::string id;
+    std::vector<AudioLayer> layers;
+    int fade_ms = 80;
+    bool operator==(const MusicBeatStateDef&) const = default;
+};
+struct MusicBeatCommand {
+    enum class Kind : uint8_t { Configure, DefineState, SetState, Stinger };
+    Kind kind = Kind::Configure;
+    double bpm = 120.0;
+    int beats_per_bar = 4;
+    MusicBeatStateDef state;
+    // 0 immediate, 1 beat, 2 bar (mirrors waterengine::audio::MusicQuantize).
+    int quantize = 1;
+    float duck_gain = 0.72f;
+    int duck_ms = 260;
+    bool operator==(const MusicBeatCommand&) const = default;
+};
+struct TextTextureSlot {
+    int width = 0, height = 0;
+    uint32_t version = 1, checksum = 0;
+    std::string text;
+    std::vector<uint8_t> rgba;
+};
 
 struct CameraPoint {
     float x{}, y{}, z{};
@@ -86,6 +148,13 @@ struct CameraCueOptions {
     Easing easing = Easing::linear;
     std::optional<CameraPoint> eye, target;
     std::optional<float> fov_deg;
+    // W8 lens-capable cue: per-cue physical lens (focal length / f-stop /
+    // focus distance) and shutter angle. Absent fields keep the environment
+    // baseline, so older cues behave exactly as before.
+    std::optional<float> focal_length_mm;
+    std::optional<float> fstop;
+    std::optional<float> focus_distance_m;
+    std::optional<float> shutter_degrees;
     uint32_t duration_ticks{}, hold_ticks{};
     bool operator==(const CameraCueOptions&) const = default;
 };
@@ -181,7 +250,7 @@ struct UiCrop {
 };
 
 struct UiCommand {
-    enum class Kind { rect, text, image, button, progress };
+    enum class Kind { rect, text, image, button, progress, polyline, circle, polygon };
     enum class Fit { contain, cover, stretch };
     enum class Space { design, safe, viewport };
     enum class Overflow { clip, ellipsis, wrap };
@@ -200,7 +269,16 @@ struct UiCommand {
     float value = 0;
     Overflow overflow = Overflow::clip;
     std::string font_family = "system";
-    std::optional<uint32_t> hover_color, press_color, focus_color, disabled_color, fill_to;
+    std::string font_asset;
+    std::optional<uint32_t> highlight_color;
+    uint32_t highlight_count=0;
+    bool vertical_text=false;
+    std::optional<uint32_t> hover_color, press_color, focus_color, disabled_color, fill_to, fill_color;
+    std::vector<UiPoint> points; // normalized [0,1] within the command box
+    float line_width = 2.0f;
+    float start_deg = 0.0f, end_deg = 360.0f;
+    bool closed = false;
+    uint32_t head_seat{};  // visual-only desktop projection, zero means ordinary UI
     bool operator==(const UiCommand&) const = default;
 };
 
@@ -219,6 +297,13 @@ struct PreviewRotation {
 struct PreviewPointerRegion {
     float x{}, y{}, w{}, h{};
     bool operator==(const PreviewPointerRegion&) const = default;
+};
+struct FirstPersonCamera {
+    CameraPoint eye, target;
+    float fov_deg = 60.0f;
+    bool capture_mouse = false;
+    bool capture_keys = false;
+    bool operator==(const FirstPersonCamera&) const = default;
 };
 struct MaterialFabric {
     uint32_t seat{1};
@@ -239,13 +324,88 @@ struct DesktopWindowState {
     bool fullscreen{};
     std::string error;
 };
+// Bounded, visual-only layered bone pose evaluated at the SceneModelCue tick.
+struct StageBoneWeight {
+    std::string bone;
+    uint32_t percent=100;
+    bool operator==(const StageBoneWeight&) const = default;
+};
+// Optional visual position and aim constraints, sampled after clip blending.
+// Model-space points are in meters; named nodes resolve their affine transform
+// before any constraints are applied. They are not external gameplay targets.
+struct StageContactVector {
+    float x{}, y{}, z{};
+    bool operator==(const StageContactVector&) const = default;
+};
+struct StageContactTarget {
+    StageContactVector point;
+    std::string bone;
+    bool operator==(const StageContactTarget&) const = default;
+};
+struct StageLimbContact {
+    std::string upper, lower, tip;
+    StageContactTarget target;
+    StageContactVector pole;
+    std::optional<StageContactVector> tip_axis, goal_axis;
+    uint32_t weight_percent=100;
+    bool operator==(const StageLimbContact&) const = default;
+};
+struct StageAimContact {
+    std::string bone;
+    StageContactTarget target;
+    StageContactVector forward;
+    uint32_t weight_percent=100, max_degrees=75;
+    bool operator==(const StageAimContact&) const = default;
+};
+struct StagePoseContacts {
+    std::vector<StageLimbContact> limbs;
+    std::optional<StageAimContact> aim;
+    bool operator==(const StagePoseContacts&) const = default;
+};
+struct StagePoseCue {
+    std::string layer_clip;
+    std::vector<StageBoneWeight> weights;
+    int32_t phase_ticks=0;
+    uint32_t speed_percent=100, blend_percent=0, far_distance_cm=0, far_stride=1;
+    bool phase_lock=true;
+    std::optional<StagePoseContacts> contacts;
+    bool operator==(const StagePoseCue&) const = default;
+};
+// Same-tick stage attachments are visual-only; one hop, no transform feedback.
+struct StageSocketCue {
+    uint32_t parent{};
+    std::string bone;
+    bool inherit_rotation=false;
+    bool operator==(const StageSocketCue&) const = default;
+};
+struct StageLinkCue {
+    uint32_t other{}, sag_cm=10, width_cm=2, samples=12;
+    std::string bone, other_bone, preset;
+    bool operator==(const StageLinkCue&) const = default;
+};
 // Registered, visual-only instances in a level preview. Lua owns all game state.
 struct SceneModelCue {
-    uint32_t id{}, model{}, tick{};
-    float x{}, y{}, z{}, yaw_deg{}, scale{1.f};
+    uint32_t id{}, model{}, tick{}, tint_rgb{0xffffffu};
+    float x{}, y{}, z{}, yaw_deg{}, pitch_deg{}, roll_deg{}, scale{1.f};
     std::string clip;
-    bool loop=true, pbr=false;
+    bool loop=true, pbr=false, visible=true;
+    std::optional<StagePoseCue> stage_pose;
+    std::optional<StageSocketCue> stage_socket;
+    std::vector<StageLinkCue> stage_links;
     bool operator==(const SceneModelCue&) const = default;
+};
+// World-space unlit text card: binds a runtime text_texture handle to a 3D quad
+// (CPU pixel data is uploaded to Filament in the desktop Runner).
+struct TextCardCue {
+    uint32_t id{}, texture{};
+    float x{}, y{}, z{}, width_cm{100.f}, height_cm{50.f};
+    float yaw_deg{}, pitch_deg{}, roll_deg{}, opacity{1.f};
+    bool billboard=false, visible=true;
+    bool operator==(const TextCardCue&) const = default;
+};
+struct CinemaLookOption {
+    float yaw_deg{},pitch_deg{},pan_m{},zoom=1.f;
+    bool operator==(const CinemaLookOption&)const=default;
 };
 struct UiFrame {
     enum class ScaleMode { fit, balanced };
@@ -254,13 +414,21 @@ struct UiFrame {
     std::optional<uint32_t> preview_fighter;
     std::optional<PreviewPointerRegion> preview_pointer;
     std::optional<PreviewRotation> preview_rotation;
+    std::optional<FirstPersonCamera> first_person;
     std::vector<MaterialFabric> material_fabric;
     std::vector<SceneModelCue> scene_models;
-    std::string preview_arena, layout_id, locale;
+    std::vector<TextCardCue> text_cards;
+    std::optional<waterengine::vfx::EffectTrack> vfx_timeline;
+    std::vector<waterengine::vfx::FlowRibbonCue> flow_ribbons;
+    std::string preview_arena, scene_region, layout_id, locale;
     std::vector<UiRegion> regions;
     uint32_t preview_epoch = 0;
+    std::optional<uint32_t> cinema_tick, cinema_focus_model;
+    bool cinema_audio=false;
+    std::optional<CinemaLookOption> cinema_look;
     bool preview_paused = false;
     bool preview_deferred = false;
+    uint32_t preview_standin = 0; // One-based authored image index; desktop resolve at draw time.
     ScaleMode scale_mode = ScaleMode::fit;
     bool block_battle_controls = false;
     std::optional<DesktopWindowRequest> desktop_window;
@@ -290,6 +458,8 @@ struct RunnerInput {
     std::vector<PreviewPointerEvent> preview_pointer;
     std::optional<uint32_t> preview_visible_fighter, preview_failed_fighter;
     std::optional<DesktopWindowState> desktop_window;
+    float look_dx = 0.0f, look_dy = 0.0f;
+    bool move_forward = false, move_back = false, move_left = false, move_right = false, jump = false;
     bool touch_preview=false;
 };
 
@@ -323,6 +493,7 @@ struct RunnerState {
     bool paused = false;
     std::optional<uint32_t> p1_buttons, p2_buttons;
     std::optional<uint32_t> p1_mana, p2_mana;
+    std::optional<uint32_t> combat_tick; // confirmed presentation seconds, when provided
     std::optional<float> p1_screen_x, p1_screen_y, p2_screen_x, p2_screen_y;
     std::array<std::optional<RunnerHudPoint>,2> screen_head;
     std::array<std::optional<RunnerHudBox>,2> screen_body;
@@ -331,6 +502,8 @@ struct RunnerState {
     std::optional<RunnerAction> p1_action, p2_action;
     std::array<std::optional<RunnerActorMotion>,2> actor_motion{};
     bool direct_available = false;
+    bool head_ui_anchors = false;
+    std::optional<uint32_t> duel_intro_step;
 };
 
 struct RunnerRequest {
@@ -340,6 +513,7 @@ struct RunnerRequest {
     uint32_t p1 = 1, p2 = 1, cpu = 3;
     bool paused = false;
     uint32_t direct_port = 0;
+    uint32_t duel_intro_steps = 0;
 };
 
 // Minimal pure-C-API sandboxed Lua 5.4 host. Simulation targets must never link this.
@@ -367,10 +541,30 @@ public:
     void clear_emitted_hints() { emitted_hints_.clear(); }
     const HudViewState& hud_state() const { return hud_state_; }
     const UiFrame& ui_frame() const { return ui_frame_; }
+    void set_screenshot_supported(bool supported) { screenshot_supported_ = supported; }
+    const std::string& save_root() const { return save_root_; }
+    std::optional<std::string> take_screenshot_request() {
+        auto request = std::move(screenshot_request_);
+        screenshot_request_.reset();
+        return request;
+    }
+    ScreenshotStyle take_screenshot_style() { return std::move(screenshot_style_); }
+    const AudioLayerState& audio_layers() const { return audio_layers_; }
+    const std::vector<MusicBeatCommand>& music_beat_commands() const { return music_beat_commands_; }
+    void clear_music_beat_commands() { music_beat_commands_.clear(); }
+    size_t text_texture_count() const { return text_textures_.size(); }
+    const TextTextureSlot* text_texture(uint32_t handle) const {
+        const auto it = text_textures_.find(handle);
+        return it == text_textures_.end() ? nullptr : &it->second;
+    }
+    const std::map<uint32_t, TextTextureSlot>& text_textures() const noexcept { return text_textures_; }
+    void register_flow_ribbon(std::string name) { flow_ribbon_ids_.push_back(std::move(name)); }
     unsigned author_ui_touch_mode() const; // 0 none; 1 versus; 2 practice; 3 online fixture.
     std::string author_ui_label() const; // Internal metadata; no runtime Lua API registration.
     const RunnerMenuView& runner_menu() const { return runner_menu_; }
     const AudioMixState& audio_mix() const { return audio_mix_; }
+    void configure_frame_rate_overlay() { frame_rate_available_=true; }
+    std::optional<bool> frame_rate_visible() const { return frame_rate_visible_; }
     double camera_look_scale() const { return camera_look_scale_; }
     const std::vector<AudioCueCommand>& audio_cues() const { return audio_cues_; }
     void clear_audio_cues() { audio_cues_.clear(); }
@@ -426,6 +620,7 @@ private:
     static int l_set_hud_state(lua_State* L);
     static int l_play_audio_cue(lua_State* L);
     static int l_set_audio_mix(lua_State* L);
+    static int l_set_frame_rate_overlay(lua_State* L);
     static int l_set_camera_look_scale(lua_State* L);
     static int l_set_camera_cue(lua_State* L);
     static int l_set_camera_overlay(lua_State* L);
@@ -440,9 +635,51 @@ private:
     static int l_start_direct_match(lua_State* L);
     static int l_set_ui_frame(lua_State* L);
     static int l_ui_layout_version(lua_State* L);
+    static int l_ui_primitives_version(lua_State* L);
+    static int l_screenshot_export_version(lua_State* L);
+    static int l_request_screenshot(lua_State* L);
+    static int l_set_audio_layers(lua_State* L);
+    static int l_music_beat_version(lua_State* L);
+    static int l_music_beat_configure(lua_State* L);
+    static int l_music_beat_define_state(lua_State* L);
+    static int l_music_beat_set_state(lua_State* L);
+    static int l_music_beat_stinger(lua_State* L);
+    static int l_text_texture_version(lua_State* L);
+    static int l_text_font_version(lua_State* L);
+    static int l_load_text_font(lua_State* L);
+    static int l_text_card_version(lua_State* L);
+    static int l_create_text_texture(lua_State* L);
+    static int l_update_text_texture(lua_State* L);
+    static int l_release_text_texture(lua_State* L);
+    static int l_text_texture_info(lua_State* L);
+    static int l_walker_version(lua_State* L);
+    static int l_walker_create(lua_State* L);
+    static int l_walker_destroy(lua_State* L);
+    static int l_walker_add_box(lua_State* L);
+    static int l_walker_add_ramp(lua_State* L);
+    static int l_walker_add_heightfield(lua_State* L);
+    static int l_walker_add_mesh(lua_State* L);
+    static int l_walker_add_dynamic_box(lua_State* L);
+    static int l_walker_update_dynamic_box(lua_State* L);
+    static int l_walker_remove_dynamic_box(lua_State* L);
+    static int l_walker_set_input(lua_State* L);
+    static int l_walker_step(lua_State* L);
+    static int l_walker_state(lua_State* L);
+    static int l_level_objects_version(lua_State* L);
+    static int l_level_objects_load(lua_State* L);
+    static int l_level_objects_info(lua_State* L);
+    static int l_level_objects_set_transform(lua_State* L);
+    static int l_level_objects_set_collider_enabled(lua_State* L);
+    static int l_level_objects_query_sphere(lua_State* L);
+    static int l_level_objects_cast_segment(lua_State* L);
     static int l_preview_pointer_version(lua_State* L);
+    static int l_view_projection_version(lua_State* L);
+    static int l_world_to_view(lua_State* L);
+    static int l_screen_ray(lua_State* L);
+    static int l_view_to_plane(lua_State* L);
     static int l_preview_stream_version(lua_State* L);
     static int l_scene_models_version(lua_State* L);
+    static int l_flow_ribbons_version(lua_State* L);
     static int l_material_fabric_version(lua_State* L);
     static int l_set_menu_state(lua_State* L);
     static int l_restart_match(lua_State* L);
@@ -461,6 +698,8 @@ private:
     std::vector<EmittedHint> emitted_hints_;
     HudViewState hud_state_;
     AudioMixState audio_mix_;
+    bool frame_rate_available_{};
+    std::optional<bool> frame_rate_visible_;
     double camera_look_scale_=1.;
     std::vector<AudioCueCommand> audio_cues_;
     CameraCueCommand camera_cue_;
@@ -472,10 +711,29 @@ private:
     std::optional<RunnerRequest> runner_request_;
     RunnerMenuView runner_menu_;
     UiFrame ui_frame_;
+    std::vector<std::string> flow_ribbon_ids_;
     bool flow_running_ = false;
     std::string pending_level_id_;
     std::string data_root_;
     std::string save_root_;
+    bool screenshot_supported_ = false;
+    std::optional<std::string> screenshot_request_;
+    ScreenshotStyle screenshot_style_;
+    AudioLayerState audio_layers_;
+    std::vector<MusicBeatCommand> music_beat_commands_;
+    std::map<uint32_t, TextTextureSlot> text_textures_;
+    uint32_t next_text_texture_ = 1;
+    size_t text_texture_pixels_ = 0;
+    struct TextFontSlot {
+        std::shared_ptr<BitmapGlyphSet> glyphs;
+        uint64_t last_used = 0;
+    };
+    std::map<std::string, TextFontSlot, std::less<>> text_fonts_;
+    uint64_t text_font_clock_ = 0;
+    std::map<uint32_t, waterengine::Walker> walkers_;
+    uint32_t next_walker_id_ = 1;
+    waterengine::level::LevelManifest level_objects_;
+    bool level_objects_loaded_ = false;
     std::string last_rejected_reason_;
     lua_State* L_ = nullptr;
 };

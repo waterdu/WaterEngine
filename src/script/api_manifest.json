@@ -42,7 +42,7 @@
       "name": "UiCommand",
       "exact": true,
       "fields": [
-        {"name":"kind","type":"\"rect\"|\"text\"|\"image\"|\"button\"|\"progress\""},
+        {"name":"kind","type":"\"rect\"|\"text\"|\"image\"|\"button\"|\"progress\"|\"polyline\"|\"circle\"|\"polygon\""},
         {"name":"x","type":"number"},
         {"name":"y","type":"number"},
         {"name":"w","type":"number"},
@@ -61,6 +61,7 @@
         {"name":"anchor","type":"UiPoint?"},
         {"name":"pivot","type":"UiPoint?"},
         {"name":"space","type":"(\"design\"|\"safe\"|\"viewport\")?"},
+        {"name":"head_seat","type":"(1|2)?","comment":"Visual-only current-frame desktop actor head anchor. x/y are design offsets."},
         {"name":"focus","type":"boolean?"},
         {"name":"slider","type":"boolean?"},
         {"name":"disabled","type":"boolean?"},
@@ -68,13 +69,23 @@
         {"name":"bold","type":"boolean?"},
         {"name":"overflow","type":"(\"clip\"|\"ellipsis\"|\"wrap\")?"},
         {"name":"font_family","type":"(\"system\"|\"sans\"|\"serif\"|\"mono\")?"},
+        {"name":"font_asset","type":"string?"},
+        {"name":"vertical_text","type":"boolean?"},
+        {"name":"highlight_count","type":"integer?"},
+        {"name":"highlight_color","type":"string|nil"},
         {"name":"hover_color","type":"string?"},
         {"name":"press_color","type":"string?"},
         {"name":"focus_color","type":"string?"},
         {"name":"disabled_color","type":"string?"},
         {"name":"reverse","type":"boolean?"},
         {"name":"fill_to","type":"string?"},
-        {"name":"region","type":"integer?"}
+        {"name":"region","type":"integer?"},
+        {"name":"points","type":"UiPoint[]?","comment":"Normalized [0,1] local vertices for polyline/polygon; 2..256 polyline, 3..256 polygon, 2048 points per frame."},
+        {"name":"line_width","type":"number?","comment":"0.5..64 design pixels, default 2."},
+        {"name":"closed","type":"boolean?","comment":"polyline only."},
+        {"name":"fill_color","type":"string?","comment":"circle fill/pie or closed polyline/polygon fill."},
+        {"name":"start_deg","type":"number?","comment":"circle only, -360..360."},
+        {"name":"end_deg","type":"number?","comment":"circle only, -360..360, end>start, span<=360."}
       ]
     },
     {
@@ -123,6 +134,17 @@
       ]
     },
     {
+      "name":"FirstPersonCamera",
+      "exact":true,
+      "fields":[
+        {"name":"eye","type":"CameraPoint"},
+        {"name":"target","type":"CameraPoint"},
+        {"name":"fov_deg","type":"number?"},
+        {"name":"capture_mouse","type":"boolean?"},
+        {"name":"capture_keys","type":"boolean?"}
+      ]
+    },
+    {
       "name":"PreviewPointerEvent",
       "exact":true,
       "fields":[
@@ -154,14 +176,166 @@
       ]
     },
     {
+      "name": "StageSocketCue",
+      "exact": true,
+      "fields": [{"name":"parent","type":"integer"},{"name":"bone","type":"string"},{"name":"inherit_rotation","type":"boolean?"}]
+    },
+    {
+      "name": "StageLinkCue",
+      "exact": true,
+      "fields": [
+        {"name":"bone","type":"string"},{"name":"other","type":"integer"},{"name":"other_bone","type":"string"},
+        {"name":"preset","type":"string"},{"name":"sag_cm","type":"integer?"},
+        {"name":"width_cm","type":"integer?"},{"name":"samples","type":"integer?"}
+      ]
+    },
+    {
+      "name": "StageBoneWeight",
+      "exact": true,
+      "fields": [{"name":"bone","type":"string"},{"name":"percent","type":"integer"}]
+    },
+    {
+      "name": "StageContactTarget",
+      "exact": true,
+      "fields": [
+        {"name":"point","type":"CameraPoint","comment":"Actor model-space meters, or an offset transformed by the incoming pose at bone."},
+        {"name":"bone","type":"string?"}
+      ]
+    },
+    {
+      "name": "StageLimbContact",
+      "exact": true,
+      "fields": [
+        {"name":"upper","type":"string"},{"name":"lower","type":"string"},{"name":"tip","type":"string"},
+        {"name":"target","type":"StageContactTarget"},{"name":"pole","type":"CameraPoint"},
+        {"name":"tip_axis","type":"CameraPoint?"},{"name":"goal_axis","type":"CameraPoint?"},
+        {"name":"weight_percent","type":"integer?"}
+      ]
+    },
+    {
+      "name": "StageAimContact",
+      "exact": true,
+      "fields": [
+        {"name":"bone","type":"string"},{"name":"target","type":"StageContactTarget"},
+        {"name":"forward","type":"CameraPoint"},
+        {"name":"weight_percent","type":"integer?"},{"name":"max_degrees","type":"integer?"}
+      ]
+    },
+    {
+      "name": "StagePoseContacts",
+      "exact": true,
+      "fields": [{"name":"limbs","type":"StageLimbContact[]?"},{"name":"aim","type":"StageAimContact?"}]
+    },
+    {
+      "name": "StagePoseCue",
+      "exact": true,
+      "fields": [
+        {"name":"layer_clip","type":"string?"},{"name":"weights","type":"StageBoneWeight[]?"},
+        {"name":"phase_ticks","type":"integer?"},{"name":"speed_percent","type":"integer?"},
+        {"name":"blend_percent","type":"integer?"},{"name":"far_distance_cm","type":"integer?"},
+        {"name":"far_stride","type":"integer?"},{"name":"phase_lock","type":"boolean?"},
+        {"name":"contacts","type":"StagePoseContacts?","comment":"Optional desktop visual IK; see AUTHORING_CHARACTER_CONTACTS.md."}
+      ]
+    },
+    {
       "name": "SceneModelCue",
       "exact": true,
       "fields": [
         {"name":"id","type":"integer"},{"name":"model","type":"integer"},
         {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
-        {"name":"yaw_deg","type":"number?"},{"name":"scale","type":"number?"},
+        {"name":"yaw_deg","type":"number?"},{"name":"pitch_deg","type":"number?"},
+        {"name":"roll_deg","type":"number?"},{"name":"scale","type":"number?"},
+        {"name":"tint_rgb","type":"integer?"},
         {"name":"clip","type":"string?"},{"name":"tick","type":"integer?"},
-        {"name":"loop","type":"boolean?"},{"name":"pbr","type":"boolean?"}
+        {"name":"loop","type":"boolean?"},{"name":"pbr","type":"boolean?"},{"name":"visible","type":"boolean?"},
+        {"name":"stage_pose","type":"StagePoseCue?"},{"name":"stage_socket","type":"StageSocketCue?"},
+        {"name":"stage_links","type":"StageLinkCue[]?"}
+      ]
+    },
+    {
+      "name": "TextCardCue",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"integer"},{"name":"texture","type":"integer"},
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"width_cm","type":"number?"},{"name":"height_cm","type":"number?"},
+        {"name":"yaw_deg","type":"number?"},{"name":"pitch_deg","type":"number?"},
+        {"name":"roll_deg","type":"number?"},{"name":"opacity_percent","type":"integer?"},
+        {"name":"billboard","type":"boolean?"},{"name":"visible","type":"boolean?"}
+      ]
+    },
+    {
+      "name": "FlowRibbonPoint",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"width","type":"number?"},{"name":"opacity","type":"number?"}
+      ]
+    },
+    {
+      "name": "FlowRibbonCue",
+      "exact": true,
+      "fields": [
+        {"name":"preset","type":"string"},{"name":"tick","type":"integer"},
+        {"name":"tail","type":"number?"},{"name":"head","type":"number?"},{"name":"gain","type":"number?"},
+        {"name":"points","type":"FlowRibbonPoint[]?"},{"name":"speed","type":"number?"},{"name":"phase","type":"number?"}
+      ]
+    },
+    {
+      "name": "EffectTimelineCue",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"integer"},{"name":"at","type":"integer"},{"name":"effect","type":"string"},
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"yaw_deg","type":"number?"},{"name":"gain","type":"number?"}
+      ]
+    },
+    {
+      "name": "EffectTimeline",
+      "exact": true,
+      "fields": [
+        {"name":"tick","type":"integer"},{"name":"reduced_flash","type":"boolean?"},
+        {"name":"cues","type":"EffectTimelineCue[]"}
+      ]
+    },
+    {
+      "name": "TextTextureOptions",
+      "exact": true,
+      "fields": [
+        {"name":"text","type":"string"},{"name":"font_size","type":"integer?"},
+        {"name":"color","type":"string?"},{"name":"background","type":"string?"},
+        {"name":"padding","type":"integer?"},{"name":"center","type":"boolean?"},
+        {"name":"max_width","type":"integer?"},{"name":"align","type":"(\"left\"|\"center\"|\"right\")?"},
+        {"name":"line_height_percent","type":"integer?"},
+        {"name":"outline","type":"boolean?"},{"name":"outline_color","type":"string?"},
+        {"name":"outline_px","type":"integer?"},{"name":"font_id","type":"string?"}
+      ]
+    },
+    {
+      "name": "TextTextureInfo",
+      "exact": true,
+      "fields": [
+        {"name":"width","type":"integer"},{"name":"height","type":"integer"},
+        {"name":"version","type":"integer"},{"name":"checksum","type":"integer"}
+      ]
+    },
+    {
+      "name": "ScreenshotStyle",
+      "exact": true,
+      "fields": [
+        {"name":"caption","type":"string?"},{"name":"border_percent","type":"integer?"},
+        {"name":"band_percent","type":"integer?"},{"name":"caption_size_px","type":"integer?"},
+        {"name":"border_rgb","type":"integer?"},{"name":"band_rgb","type":"integer?"},
+        {"name":"caption_rgb","type":"integer?"}
+      ]
+    },
+    {
+      "name": "CinemaLookOptions",
+      "fields": [
+        {"name":"yaw_deg","type":"number?"},
+        {"name":"pitch_deg","type":"number?"},
+        {"name":"pan_m","type":"number?"},
+        {"name":"zoom","type":"number?"}
       ]
     },
     {
@@ -171,12 +345,22 @@
         {"name":"preview_fighter","type":"integer?"},
         {"name":"preview_pointer","type":"PreviewPointerRegion?"},
         {"name":"preview_rotation","type":"PreviewRotation?"},
+        {"name":"first_person","type":"FirstPersonCamera?"},
         {"name":"material_fabric","type":"MaterialFabric[]?"},
         {"name":"preview_arena","type":"string?"},
+        {"name":"scene_region","type":"string?"},
         {"name":"scene_models","type":"SceneModelCue[]?"},
+        {"name":"text_cards","type":"TextCardCue[]?"},
+        {"name":"flow_ribbons","type":"FlowRibbonCue[]?"},
+        {"name":"vfx_timeline","type":"EffectTimeline?"},
         {"name":"preview_epoch","type":"integer?"},
+        {"name":"cinema_tick","type":"integer?"},
+        {"name":"cinema_focus_model","type":"integer?"},
+        {"name":"cinema_audio","type":"boolean?"},
+        {"name":"cinema_look","type":"CinemaLookOptions?"},
         {"name":"preview_paused","type":"boolean?"},
         {"name":"preview_deferred","type":"boolean?"},
+        {"name":"preview_standin","type":"integer?"},
         {"name":"scale_mode","type":"(\"fit\"|\"balanced\")?"},
         {"name":"block_battle_controls","type":"boolean?"},
         {"name":"desktop_window","type":"DesktopWindowRequest?"},
@@ -193,6 +377,10 @@
         {"name":"eye","type":"CameraPoint?"},
         {"name":"target","type":"CameraPoint?"},
         {"name":"fov_deg","type":"number?"},
+        {"name":"focal_length_mm","type":"number?"},
+        {"name":"fstop","type":"number?"},
+        {"name":"focus_distance_m","type":"number?"},
+        {"name":"shutter_degrees","type":"number?"},
         {"name":"duration_ticks","type":"integer?"},
         {"name":"hold_ticks","type":"integer?"},
         {"name":"easing","type":"(\"linear\"|\"smoothstep\")?"}
@@ -236,6 +424,15 @@
         {"name":"gain_percent","type":"number?"},
         {"name":"attack_ms","type":"integer?"},
         {"name":"release_ms","type":"integer?"}
+      ]
+    },
+    {
+      "name": "MusicBeatStingerOptions",
+      "exact": true,
+      "fields": [
+        {"name":"duck_gain","type":"number?"},
+        {"name":"duck_ms","type":"integer?"},
+        {"name":"quantize","type":"(\"immediate\"|\"beat\"|\"bar\")?"}
       ]
     },
     {
@@ -300,6 +497,8 @@
       "exact": true,
       "fields": [
         {"name":"direct_available","type":"boolean"},
+        {"name":"head_ui_anchors","type":"boolean?","comment":"True when this graphical Runner places head_seat using the rendered camera and pose."},
+        {"name":"duel_intro_step","type":"integer?","comment":"Zero-based presentation step for an opted-in offline duel intro, independent of match tick."},
         {
           "name": "mode",
           "type": "string"
@@ -338,6 +537,7 @@
         },
         {"name":"p1_buttons","type":"integer?"},
         {"name":"p2_buttons","type":"integer?"},
+        {"name":"combat_tick","type":"integer?"},
         {"name":"p1_mana","type":"integer?"},
         {"name":"p2_mana","type":"integer?"},
         {"name":"local_seat","type":"integer?"},
@@ -411,6 +611,13 @@
           "name": "restart",
           "type": "boolean"
         },
+        {"name":"look_dx","type":"number?"},
+        {"name":"look_dy","type":"number?"},
+        {"name":"move_forward","type":"boolean?"},
+        {"name":"move_back","type":"boolean?"},
+        {"name":"move_left","type":"boolean?"},
+        {"name":"move_right","type":"boolean?"},
+        {"name":"jump","type":"boolean?"},
         {"name":"menu_item","type":"integer?"},
         {"name":"ui_event","type":"UiInputEvent?"},
         {"name":"preview_pointer","type":"PreviewPointerEvent[]?"},
@@ -426,6 +633,134 @@
         { "name": "locked",          "type": "boolean" },
         { "name": "distance_cm",     "type": "integer" },
         { "name": "in_manual_grace", "type": "boolean" }
+      ]
+    },
+    {
+      "name": "CameraLens",
+      "exact": true,
+      "fields": [
+        {"name":"eye","type":"number[]"},
+        {"name":"target","type":"number[]"},
+        {"name":"fov","type":"number"},
+        {"name":"near","type":"number?"},
+        {"name":"aspect","type":"number?"}
+      ]
+    },
+    {
+      "name": "CameraProjection",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},
+        {"name":"y","type":"number"},
+        {"name":"depth","type":"number"},
+        {"name":"visible","type":"boolean"}
+      ]
+    },
+    {
+      "name": "CameraRay",
+      "exact": true,
+      "fields": [
+        {"name":"ox","type":"number"},{"name":"oy","type":"number"},{"name":"oz","type":"number"},
+        {"name":"dx","type":"number"},{"name":"dy","type":"number"},{"name":"dz","type":"number"}
+      ]
+    },
+    {
+      "name": "CameraPlaneHit",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"depth","type":"number"}
+      ]
+    },
+    {
+      "name": "WalkerOptions",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number?"},{"name":"y","type":"number?"},{"name":"z","type":"number?"},
+        {"name":"yaw_deg","type":"number?"},{"name":"pitch_deg","type":"number?"},
+        {"name":"radius","type":"number?"},{"name":"height","type":"number?"},
+        {"name":"eye_height","type":"number?"},{"name":"speed","type":"number?"},
+        {"name":"gravity","type":"number?"},{"name":"jump_speed","type":"number?"},
+        {"name":"max_step","type":"number?"},{"name":"max_slope_deg","type":"number?"},
+        {"name":"ground_snap","type":"number?"},{"name":"base_ground","type":"number?"}
+      ]
+    },
+    {
+      "name": "WalkerBox",
+      "exact": true,
+      "fields": [
+        {"name":"min_x","type":"number"},{"name":"min_y","type":"number"},{"name":"min_z","type":"number"},
+        {"name":"max_x","type":"number"},{"name":"max_y","type":"number"},{"name":"max_z","type":"number"}
+      ]
+    },
+    {
+      "name": "WalkerRamp",
+      "exact": true,
+      "fields": [
+        {"name":"min_x","type":"number"},{"name":"min_z","type":"number"},
+        {"name":"max_x","type":"number"},{"name":"max_z","type":"number"},
+        {"name":"y_min","type":"number"},{"name":"y_max","type":"number"},
+        {"name":"axis","type":"(\"x\"|\"z\")?"}
+      ]
+    },
+    {
+      "name": "WalkerHeightfield",
+      "exact": true,
+      "fields": [
+        {"name":"origin_x","type":"number"},{"name":"origin_z","type":"number"},
+        {"name":"cell_size","type":"number"},
+        {"name":"width","type":"integer"},{"name":"height","type":"integer"},
+        {"name":"heights","type":"number[]","comment":"Row-major along +Z/+X; width*height values; width*height <= 16384."}
+      ]
+    },
+    {
+      "name": "WalkerMesh",
+      "exact": true,
+      "fields": [
+        {"name":"vertices","type":"number[]","comment":"Flat xyz triples; at most 8192 triangles per walker."},
+        {"name":"indices","type":"integer[]","comment":"Flat triangle index triples into vertices."}
+      ]
+    },
+    {
+      "name": "WalkerInput",
+      "exact": true,
+      "fields": [
+        {"name":"forward","type":"number?"},{"name":"strafe","type":"number?"},
+        {"name":"jump","type":"boolean?"},
+        {"name":"look_dx","type":"number?"},{"name":"look_dy","type":"number?"}
+      ]
+    },
+    {
+      "name": "WalkerState",
+      "exact": true,
+      "fields": [
+        {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"},
+        {"name":"yaw_deg","type":"number"},{"name":"pitch_deg","type":"number"},
+        {"name":"eye_x","type":"number"},{"name":"eye_y","type":"number"},{"name":"eye_z","type":"number"},
+        {"name":"vy","type":"number"},{"name":"grounded","type":"boolean"}
+      ]
+    },
+    {
+      "name": "LevelObjectInfo",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"string"},{"name":"model","type":"string"},
+        {"name":"x","type":"integer"},{"name":"y","type":"integer"},{"name":"z","type":"integer"},
+        {"name":"yaw_deg","type":"integer"},{"name":"pitch_deg","type":"integer"},
+        {"name":"roll_deg","type":"integer"},{"name":"scale_percent","type":"integer"},
+        {"name":"visible","type":"boolean"},{"name":"loop","type":"boolean"},
+        {"name":"clip","type":"string?"},{"name":"collider_enabled","type":"boolean"},
+        {"name":"collider_shape","type":"string"},
+        {"name":"min_x","type":"integer"},{"name":"min_y","type":"integer"},{"name":"min_z","type":"integer"},
+        {"name":"max_x","type":"integer"},{"name":"max_y","type":"integer"},{"name":"max_z","type":"integer"}
+      ]
+    },
+    {
+      "name": "LevelObjectHit",
+      "exact": true,
+      "fields": [
+        {"name":"id","type":"string"},
+        {"name":"t_num","type":"integer"},{"name":"t_den","type":"integer"}
       ]
     }
   ],
@@ -474,6 +809,11 @@
             { "name": "ok",  "type": "boolean" },
             { "name": "err", "type": "string?" }
           ]
+        },
+        {
+          "name": "set_frame_rate_overlay",
+          "params": [{"name":"visible","type":"boolean"}],
+          "returns": [{"name":"ok","type":"boolean"},{"name":"err","type":"string?"}]
         },
         {
           "name": "set_camera_look_scale",
@@ -640,6 +980,11 @@
           "returns": [{"name":"version","type":"integer"}]
         },
         {
+          "name": "flow_ribbons_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
           "name": "preview_stream_version",
           "params": [],
           "returns": [{"name":"version","type":"integer"}]
@@ -650,9 +995,242 @@
           "returns": [{"name":"version","type":"integer"}]
         },
         {
+          "name": "view_projection_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "world_to_view",
+          "params": [
+            {"name":"camera","type":"CameraLens"},
+            {"name":"x","type":"number"},{"name":"y","type":"number"},{"name":"z","type":"number"}
+          ],
+          "returns": [
+            {"name":"projection","type":"CameraProjection?"},
+            {"name":"err","type":"string?"}
+          ]
+        },
+        {
+          "name": "screen_ray",
+          "params": [
+            {"name":"camera","type":"CameraLens"},
+            {"name":"view_x","type":"number"},{"name":"view_y","type":"number"},
+            {"name":"aspect","type":"number?"}
+          ],
+          "returns": [
+            {"name":"ray","type":"CameraRay?"},
+            {"name":"err","type":"string?"}
+          ]
+        },
+        {
+          "name": "view_to_plane",
+          "params": [
+            {"name":"camera","type":"CameraLens"},
+            {"name":"view_x","type":"number"},{"name":"view_y","type":"number"},
+            {"name":"plane_y","type":"number"},
+            {"name":"aspect","type":"number?"}
+          ],
+          "returns": [
+            {"name":"hit","type":"CameraPlaneHit?"},
+            {"name":"err","type":"string?"}
+          ]
+        },
+        {
           "name": "ui_layout_version",
           "params": [],
           "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "ui_primitives_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "screenshot_export_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "request_screenshot",
+          "params": [{"name":"filename","type":"string?"},{"name":"style","type":"ScreenshotStyle?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "set_audio_layers",
+          "params": [{"name":"layers","type":"table<string, number>"},{"name":"fade_ms","type":"integer?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "music_beat_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "music_beat_configure",
+          "params": [{"name":"bpm","type":"number"},{"name":"beats_per_bar","type":"integer?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "music_beat_define_state",
+          "params": [{"name":"id","type":"string"},{"name":"layers","type":"table<string, number>"},{"name":"fade_ms","type":"integer?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "music_beat_set_state",
+          "params": [{"name":"id","type":"string"},{"name":"quantize","type":"(\"immediate\"|\"beat\"|\"bar\")?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "music_beat_stinger",
+          "params": [{"name":"id","type":"string"},{"name":"options","type":"MusicBeatStingerOptions?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "text_texture_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "text_font_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "load_text_font",
+          "params": [{"name":"id","type":"string"},{"name":"rel_path","type":"string"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "text_card_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "create_text_texture",
+          "params": [{"name":"options","type":"TextTextureOptions"}],
+          "returns": [{"name":"handle","type":"integer?"},{"name":"width","type":"integer?"},
+                      {"name":"height","type":"integer?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "update_text_texture",
+          "params": [{"name":"handle","type":"integer"},{"name":"options","type":"TextTextureOptions"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "release_text_texture",
+          "params": [{"name":"handle","type":"integer"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "text_texture_info",
+          "params": [{"name":"handle","type":"integer"}],
+          "returns": [{"name":"info","type":"TextTextureInfo?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "walker_create",
+          "params": [{"name":"options","type":"WalkerOptions"}],
+          "returns": [{"name":"id","type":"integer?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_destroy",
+          "params": [{"name":"id","type":"integer"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_add_box",
+          "params": [{"name":"id","type":"integer"},{"name":"box","type":"WalkerBox"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_add_ramp",
+          "params": [{"name":"id","type":"integer"},{"name":"ramp","type":"WalkerRamp"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_add_heightfield",
+          "params": [{"name":"id","type":"integer"},{"name":"field","type":"WalkerHeightfield"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_add_mesh",
+          "params": [{"name":"id","type":"integer"},{"name":"mesh","type":"WalkerMesh"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_add_dynamic_box",
+          "params": [{"name":"id","type":"integer"},{"name":"box","type":"WalkerBox"},{"name":"enabled","type":"boolean?"}],
+          "returns": [{"name":"handle","type":"integer?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_update_dynamic_box",
+          "params": [{"name":"id","type":"integer"},{"name":"handle","type":"integer"},{"name":"box","type":"WalkerBox"},{"name":"enabled","type":"boolean?"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_remove_dynamic_box",
+          "params": [{"name":"id","type":"integer"},{"name":"handle","type":"integer"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_set_input",
+          "params": [{"name":"id","type":"integer"},{"name":"input","type":"WalkerInput"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_step",
+          "params": [{"name":"id","type":"integer"},{"name":"ticks","type":"integer?"}],
+          "returns": [{"name":"state","type":"WalkerState?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "walker_state",
+          "params": [{"name":"id","type":"integer"}],
+          "returns": [{"name":"state","type":"WalkerState?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_version",
+          "params": [],
+          "returns": [{"name":"version","type":"integer"}]
+        },
+        {
+          "name": "level_objects_load",
+          "params": [{"name":"path","type":"string"}],
+          "returns": [{"name":"count","type":"integer?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_info",
+          "params": [],
+          "returns": [{"name":"objects","type":"LevelObjectInfo[]?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_set_transform",
+          "params": [{"name":"id","type":"string"},{"name":"x","type":"integer"},
+                     {"name":"y","type":"integer"},{"name":"z","type":"integer"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_set_collider_enabled",
+          "params": [{"name":"id","type":"string"},{"name":"enabled","type":"boolean"}],
+          "returns": [{"name":"ok","type":"boolean?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_query_sphere",
+          "params": [{"name":"x","type":"integer"},{"name":"y","type":"integer"},
+                     {"name":"z","type":"integer"},{"name":"radius","type":"integer"},
+                     {"name":"layer_mask","type":"integer?"}],
+          "returns": [{"name":"ids","type":"string[]?"},{"name":"err","type":"string?"}]
+        },
+        {
+          "name": "level_objects_cast_segment",
+          "params": [{"name":"x0","type":"integer"},{"name":"y0","type":"integer"},
+                     {"name":"z0","type":"integer"},{"name":"x1","type":"integer"},
+                     {"name":"y1","type":"integer"},{"name":"z1","type":"integer"},
+                     {"name":"layer_mask","type":"integer?"}],
+          "returns": [{"name":"hit","type":"LevelObjectHit?"},{"name":"err","type":"string?"}]
         },
         {
           "name": "set_ui_frame",
@@ -683,6 +1261,10 @@
             },
             {
               "name": "cpu",
+              "type": "integer?"
+            },
+            {
+              "name": "duel_intro_steps",
               "type": "integer?"
             }
           ],

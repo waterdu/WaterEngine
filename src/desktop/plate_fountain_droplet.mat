@@ -1,0 +1,33 @@
+material {
+    name : NativeFountainDroplet,
+    shadingModel : unlit,
+    culling : none,
+    blending : transparent,
+    depthCulling : false,
+    depthWrite : true,
+    requires : [uv0,uv1,color],
+    parameters : [{type : sampler2d, name : sourceDepth}, {type : float2, name : sourceDepthLens}],
+    variantFilter : [skinning, shadowReceiver, vsm]
+}
+fragment {
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        vec2 uv=getUV0()-.5;
+        vec4 f=getColor();
+        vec2 authorUV=getUV1();
+        if(f.b>0.0&&all(greaterThan(authorUV,vec2(.001)))&&all(lessThan(authorUV,vec2(.999)))) {
+            vec2 code=round(texture(materialParams_sourceDepth,authorUV).rg*255.0);
+            float raw=dot(code,vec2(256.0,1.0));
+            float sourceZ=materialParams.sourceDepthLens.x+materialParams.sourceDepthLens.y*(raw-1.0)/65534.0;
+            if(raw>0.0&&sourceZ+.06<f.b)discard;
+        }
+        float r=length(uv*vec2(1.0,mix(.89,1.0,f.r)));
+        float circle=clamp(1.0-smoothstep(.315,.50,r),0.0,1.0);
+        float shade=clamp(1.-length(uv-vec2(-.11,.16))*1.7,0.,1.);
+        float grain=.68+.32*sin(73.0*uv.x+9.0*f.g)*sin(68.0*uv.y-4.0*f.g);
+        float alpha=circle*f.a*mix(.91,grain,smoothstep(.59,.81,f.r));
+        if(alpha<.055)discard;
+        vec3 tint=mix(vec3(.37,.62,.72),vec3(.89,.93,.84),shade*.7+f.r*.26);
+        m.baseColor=vec4(tint*alpha*1.12,alpha);
+    }
+}

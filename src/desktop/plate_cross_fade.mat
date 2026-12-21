@@ -1,0 +1,53 @@
+
+material {
+    name : PlateCrossFade,
+    vertexDomain : device,
+    shadingModel : unlit,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    requires : [uv0],
+    variantFilter : [skinning, shadowReceiver, vsm],
+    parameters : [
+        {type : sampler2d, name : outgoing}, {type : sampler2d, name : incoming},
+        {type : sampler2d, name : packedZ0}, {type : sampler2d, name : packedZ1},
+        {type : sampler2d, name : canopy0}, {type : sampler2d, name : canopy1},
+        {type : float, name : dissolve},
+        {type : float4, name : ref0}, {type : float4, name : ref1},
+        {type : float3, name : optical0}, {type : float3, name : optical1},
+        {type : float4, name : weather0}, {type : float4, name : weather1},
+        {type : float4, name : light0}, {type : float4, name : light1}
+    ]
+}
+fragment {
+    vec3 apply_plate_grade(vec3 rgb,vec2 reference,vec2 packed,float leaves,vec3 optical,vec4 weather,vec4 light) {
+        vec2 code_bytes=round(packed*255.0);
+        float code=dot(code_bytes,vec2(256.0,1.0));
+        // A sample from the original isolated sky has no optical foreground.
+        if(code < 1.0)return rgb;
+        float z=optical.x+optical.y*(code-1.0)/65534.0;
+        vec2 pos=vec2((reference.x-.5)*z*optical.z,-z);
+        float clouds=smoothstep(-.27,.61,.61*sin(pos.x*.62+pos.y*.26+weather.x*.36)
+                            +.39*sin(pos.x*.27-pos.y*.51-weather.x*.22+1.8));
+        float flash=pow(clamp(sin(pos.x*1.34+pos.y*.89+weather.x*1.31),0.0,1.0),4.0);
+        rgb *= max(.0,weather.y*(1.0-weather.z*clouds+leaves*weather.w*flash));
+        float coverage=1.0-exp(-light.w*max(0.0,z-10.0));
+        return mix(rgb,light.rgb,clamp(coverage,0.0,.86));
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 screen=uvToRenderTargetUV(getNormalizedViewportCoord().xy);
+        screen.y=1.0-screen.y; // Windows/OpenGL offscreen target origin
+        vec2 ra=clamp((screen-.5)/materialParams.ref0.z+.5-materialParams.ref0.xy,vec2(.002),vec2(.998));
+        vec2 rb=clamp((screen-.5)/materialParams.ref1.z+.5-materialParams.ref1.xy,vec2(.002),vec2(.998));
+        vec3 a=texture(materialParams_outgoing,screen).rgb;
+        vec3 b=texture(materialParams_incoming,screen).rgb;
+        a=apply_plate_grade(a,ra,texture(materialParams_packedZ0,ra).rg,
+             clamp(dot(texture(materialParams_canopy0,ra),vec4(1.0)),0.0,1.0),
+             materialParams.optical0,materialParams.weather0,materialParams.light0);
+        b=apply_plate_grade(b,rb,texture(materialParams_packedZ1,rb).rg,
+             clamp(dot(texture(materialParams_canopy1,rb),vec4(1.0)),0.0,1.0),
+             materialParams.optical1,materialParams.weather1,materialParams.light1);
+        material.baseColor=vec4(mix(a,b,materialParams.dissolve),1.0);
+    }
+}

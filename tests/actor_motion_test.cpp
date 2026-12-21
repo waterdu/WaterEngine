@@ -108,5 +108,44 @@ int main() {
     if (projectile_atlas_size({png.data(),png.size()}).w) return 21;
     png[16]=0;png[25]=2;
     if (projectile_atlas_size({png.data(),png.size()}).w) return 22;
-    std::cout<<"ACTOR_MOTION_CONTRACT_OK\n";
+    frame.phase=WE_MATCH_FIGHTING;
+    struct Provider {
+        unsigned v1_calls{},v2_calls{};
+        unsigned bad{};
+    } provider;
+    const auto v1=+[](void* raw,we_match_projectiles_v1* out)->int32_t {
+        auto& p=*static_cast<Provider*>(raw);
+        ++p.v1_calls;
+        if(out->struct_size!=sizeof(*out)) return 1;
+        out->tick=80; out->round=2; out->count=1;
+        out->live[0]={1,8,12,4,60,120,27000,1850,-3600,700,0,480};
+        return 0;
+    };
+    const auto v2=+[](void* raw,we_match_projectiles_v2* out)->int32_t {
+        auto& p=*static_cast<Provider*>(raw);
+        ++p.v2_calls;
+        if(out->struct_size!=sizeof(*out)) return 1;
+        out->tick=80; out->round=2; out->count=WE_PROJECTILE_MAX_V2;
+        for(uint32_t i=0;i<WE_PROJECTILE_MAX_V2;++i)
+            out->live[i]={i%2+1,8,12,i,60,120,27000,1850,-3600,700,0,480};
+        auto& last=out->live[WE_PROJECTILE_MAX_V2-1];
+        if(p.bad==1) last=out->live[0];
+        if(p.bad==2) last.y=30000001;
+        if(p.bad==3) ++out->count;
+        if(p.bad==4) return 2;
+        if(p.bad==5) out->struct_size=sizeof(we_match_projectiles_v1);
+        return 0;
+    };
+    const auto only_v1=read_projectile_frame(&provider,frame,nullptr,v1);
+    if(!only_v1 || only_v1->count!=1 || only_v1->tick!=80 || only_v1->round!=2 ||
+       only_v1->struct_size!=sizeof(we_match_projectiles_v2) || only_v1->live[0].member!=4 ||
+       provider.v1_calls!=1 || provider.v2_calls!=0) return 23;
+    const auto both=read_projectile_frame(&provider,frame,v2,v1);
+    if(!both || both->count!=64 || both->live[63].member!=63 || provider.v1_calls!=1 ||
+       provider.v2_calls!=1) return 24;
+    for(provider.bad=1;provider.bad<=5;++provider.bad)
+        if(read_projectile_frame(&provider,frame,v2,v1) || provider.v1_calls!=1) return 25;
+    if(read_projectile_frame(&provider,frame,nullptr,nullptr) ||
+       read_projectile_frame(nullptr,frame,v2,v1)) return 26;
+    std::cout<<"ACTOR_MOTION_CONTRACT_OK PROJECTILES_V2_64 V1_FALLBACK_OK\n";
 }

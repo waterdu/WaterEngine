@@ -61,4 +61,17 @@ inline EffectPosition resolve_effect_position(const we_present_event_v2& event,
     return {};
 }
 
+// The live actor line is a visual estimate, not historical blade/bullet velocity.
+inline std::optional<float> fallback_effect_yaw(const we_present_event_v2& event,
+        const EffectActorAnchors& seats) noexcept {
+    if (!event.source || event.source>seats.size() || !event.target ||
+        event.target>seats.size() || event.target==event.source ||
+        !seats[event.source-1] || !seats[event.target-1]) return {};
+    const auto& a=*seats[event.source-1];
+    const auto& b=*seats[event.target-1];
+    const float x=b.x-a.x,z=b.z-a.z;
+    if (!std::isfinite(x)||!std::isfinite(z)||x*x+z*z<.0001f) return {};
+    return std::atan2(x,z);
+}
+
 } // namespace waterengine::runner

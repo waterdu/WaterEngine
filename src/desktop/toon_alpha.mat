@@ -6,9 +6,14 @@ material {
     culling : none,
     depthWrite : false,
     flipUV : false,
-    requires : [ uv0, tangents ],
+    requires : [ uv0, tangents, color ],
     parameters : [
         { type : sampler2d, name : baseColorMap },
+        { type : float4, name : detailMaps },
+        { type : sampler2d, name : normalMap },
+        { type : sampler2d, name : metallicRoughnessMap },
+        { type : sampler2d, name : occlusionMap },
+        { type : sampler2d, name : emissiveMap },
         { type : float4,    name : baseColorFactor },
         { type : int,       name : baseColorIndex },
         { type : mat3,      name : baseColorUvMatrix },
@@ -24,14 +29,79 @@ material {
         { type : float3,    name : keyColor },
         { type : float3,    name : shadowTint },
         { type : float3,    name : rimColor },
+        { type : float4[4], name : fxLocalPosRange },
+        { type : float4[4], name : fxLocalRgbStrength },
         { type : float3,    name : emissiveColor },
         { type : float4,    name : fabricLayer },
         { type : float4,    name : fabricGlint },
-        { type : float4,    name : fabricLining }
+        { type : float4,    name : fabricLining },
+        { type : float4,    name : windDirAmp },
+        { type : float4,    name : windShape },
+        { type : float4,    name : windClock },
+        { type : float4, name : footPress0 },
+        { type : float4, name : footPress1 },
+        { type : float4, name : footPress2 },
+        { type : float4,    name : translucencyColor },
+        { type : float,     name : wetness },
+        { type : float,     name : proceduralCutout },
+        { type : float,     name : skinWrap },
+        { type : float,     name : triplanarRock },
+        { type : int,       name : surfaceClass },
+        { type : float2,    name : vertexPaint }
     ]
+}
+vertex {
+    #include "plant_wind_field.glsl"
+    void materialVertex(inout MaterialVertexInputs material) {
+        if (materialParams.footPress0.z > 0.0 || materialParams.footPress1.z > 0.0 || materialParams.footPress2.z > 0.0) {
+            vec3 offset = getWorldOffset();
+            material.worldPosition.xyz = plantStepWorld(material.worldPosition.xyz + offset, materialParams.windShape.y,
+                materialParams.footPress0, materialParams.footPress1, materialParams.footPress2) - offset;
+        }
+        if (materialParams.windShape.z > 0.5 && materialParams.windDirAmp.w > 0.0) {
+            vec3 world_offset = getWorldOffset();
+            vec3 wp = material.worldPosition.xyz + world_offset;
+            float h = max(materialParams.windShape.x, 0.1);
+            float weight = clamp((wp.y - materialParams.windShape.y) / h, 0.0, 1.0);
+            weight = weight * weight;
+            if (materialParams.windClock.y > 0.5) {
+                if (weight > 0.0001) material.worldPosition.xyz =
+                    plantWindWorld(wp, materialParams.windDirAmp, materialParams.windShape,
+                                   materialParams.windClock, weight) - world_offset;
+                return;
+            }
+            if (weight > 0.0001) {
+                vec3 dir = materialParams.windDirAmp.xyz;
+                float spatial = dot(wp.xz, vec2(0.37, 0.23));
+                float variation = 0.78 + 0.44 * (0.5 + 0.5 * sin(spatial * 1.7 + 0.6));
+                float mode = 0.5 + 0.5 * sin(spatial * 0.91 + 2.3);
+                float phase = spatial * 2.4 + materialParams.windClock.x * 2.2;
+                float gust = materialParams.windShape.w;
+                float along = dot(wp.xz, dir.xz);
+                float front = fract(materialParams.windClock.x * 0.19 - along * 0.055);
+                float frontEnv = smoothstep(0.0, 0.12, front) * (1.0 - smoothstep(0.15, 0.42, front));
+                float gustBoost = 1.0 + gust * (0.35 + 0.65 * frontEnv) * 1.2;
+                float sway = sin(phase) * 0.62 + sin(phase * 1.93 + 1.3) * 0.26
+                           + sin(phase * 0.53 + 2.1) * (0.25 + 0.4 * gust);
+                float flutter = sin(phase * 2.71 + wp.y * 1.7) * (0.18 + 0.3 * gust);
+                float edge = smoothstep(0.0, 0.08, weight);
+                float amp = materialParams.windDirAmp.w * weight * edge * variation * gustBoost;
+                wp.xz += dir.xz * sway * amp * (0.78 + 0.22 * mode);
+                wp.xz += vec2(-dir.z, dir.x) * flutter * amp * (0.55 + 0.45 * (1.0 - mode));
+                wp.xz += dir.xz * amp * 0.18 * frontEnv;
+                material.worldPosition.xyz = wp - world_offset;
+            }
+        }
+    }
 }
 
 fragment {
+    vec3 weatherKey() {
+        return getMaterialGlobal1().w>1.5 ? getMaterialGlobal2().xyz : materialParams.keyColor;
+    }
+    vec3 weatherDir() {
+        return getMaterialGlobal1().w>1.5 ? getMaterialGlobal1().xyz : materialParams.lightDir;
+    }
     // Optical depth at normal incidence; preserve detail at glancing angles.
     float fabricCoverage(float nv) {
         vec4 layer = materialParams.fabricLayer;
@@ -47,25 +117,100 @@ fragment {
         vec3 H = halfDir * inversesqrt(max(dot(halfDir, halfDir), 0.0001));
         float broad = pow(clamp(dot(N, H), 0.0, 1.0), mix(25.0, 5.0, optical.y));
         float edge = pow(1.0 - nv, 3.0);
-        return materialParams.keyColor * (optical.x * (0.19 * broad + 0.10 * edge));
+        return weatherKey() * (optical.x * (0.19 * broad + 0.10 * edge));
+    }
+
+    vec3 fxLocalLight(vec3 normal, vec3 albedo) {
+        vec3 result = vec3(0.0);
+        if (materialParams.fxLocalRgbStrength[0].w <= 0.0) return result;
+        vec3 world = getUserWorldPosition();
+        for (int i=0; i<4; ++i) {
+            vec4 light = materialParams.fxLocalPosRange[i];
+            vec4 tint = materialParams.fxLocalRgbStrength[i];
+            if (tint.w <= 0.0) continue;
+            vec3 delta = light.xyz - world;
+            float distanceToLight = length(delta);
+            float envelope = clamp(1.0 - distanceToLight / max(light.w, 0.001), 0.0, 1.0);
+            float band = smoothstep(-0.24, 0.72, dot(normal, delta / max(distanceToLight,0.001)));
+            result += tint.rgb * tint.w * envelope * envelope * (0.18 + band * 0.82);
+        }
+        return albedo * min(result, vec3(1.6));
+    }
+
+    vec3 backlitTransmission(vec3 albedo, float ndl) {
+        float strength = materialParams.translucencyColor.a;
+        if (materialParams.surfaceClass == 1) strength = max(strength, 0.48);
+        if (strength <= 0.0) return vec3(0.0);
+        float back = pow(clamp(-ndl, 0.0, 1.0), 1.35);
+        return albedo * weatherKey() * materialParams.translucencyColor.rgb
+             * strength * back;
     }
 
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
+        if (materialParams.proceduralCutout > 0.0) {
+            vec2 q = getUV0() * 2.0 - 1.0;
+            float ang = atan(q.y, q.x);
+            float r = length(q * vec2(1.0, 0.78)) + 0.07 * sin(ang * 7.0 + 1.3);
+            float radius = mix(0.28, 0.94, clamp(materialParams.proceduralCutout, 0.0, 1.0));
+            if (r > radius) discard;
+        }
         vec4 tex = texture(materialParams_baseColorMap, getUV0());
         vec3 albedo = tex.rgb * materialParams.baseColorFactor.rgb;
         float alpha = clamp(tex.a * materialParams.baseColorFactor.a, 0.0, 1.0);
 
         vec3 N = normalize(getWorldNormalVector());
+        vec4 maps = materialParams.detailMaps;
+        if (maps.x > 0.5) {
+            vec3 p = getUserWorldPosition();
+            vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+            vec2 du1 = dFdx(getUV0()), du2 = dFdy(getUV0());
+            vec3 a = cross(dp2, N), b = cross(N, dp1);
+            vec3 T = a * du1.x + b * du2.x;
+            vec3 B = a * du1.y + b * du2.y;
+            float norm = max(dot(T,T), dot(B,B));
+            vec3 n = texture(materialParams_normalMap, getUV0()).xyz * 2.0 - 1.0;
+            if (norm > 1e-16)
+                N = normalize(N * n.z + (T * n.x + B * n.y) * materialParams.normalScale * inversesqrt(norm));
+        }
         if (!gl_FrontFacing) N = -N;
         vec3 V = normalize(getWorldViewVector());
-        vec3 L = normalize(materialParams.lightDir);
+        vec3 L = normalize(weatherDir());
+
+        float rock = materialParams.triplanarRock;
+        if (materialParams.surfaceClass == 2) rock = max(rock, 0.65);
+        if (rock > 0.0) {
+            vec3 wp = getUserWorldPosition();
+            vec3 bw = pow(abs(N), vec3(4.0));
+            bw /= max(bw.x + bw.y + bw.z, 0.001);
+            vec4 tx = texture(materialParams_baseColorMap, wp.zy * 0.42);
+            vec4 ty = texture(materialParams_baseColorMap, wp.xz * 0.42);
+            vec4 tz = texture(materialParams_baseColorMap, wp.xy * 0.42);
+            vec3 tri = tx.rgb * bw.x + ty.rgb * bw.y + tz.rgb * bw.z;
+            float strata = 0.5 + 0.5 * sin(wp.y * 7.0 + sin(wp.x * 2.7 + wp.z * 2.1) * 1.4);
+            float grain = 0.5 + 0.5 * sin(wp.x * 11.0 + wp.y * 9.0 + wp.z * 13.0);
+            vec3 stone = tri * materialParams.baseColorFactor.rgb * vec3(0.70, 0.66, 0.59)
+                       * (0.52 + 0.48 * strata) * (0.78 + 0.22 * grain);
+            albedo = mix(albedo, stone, clamp(rock, 0.0, 1.0));
+        }
+
+        float paint = materialParams.vertexPaint.x * materialParams.vertexPaint.y;
+        if (paint > 0.0) albedo *= mix(vec3(1.0), clamp(getColor().rgb, 0.0, 1.0), paint);
 
         float ndl = dot(N, L);
         float litBand = smoothstep(-0.08, 0.08, ndl);
-        vec3 cel = mix(albedo * materialParams.shadowTint, albedo * materialParams.keyColor * 1.06, litBand);
+        float wrap = materialParams.skinWrap;
+        if (materialParams.surfaceClass == 3) wrap = max(wrap, 0.55);
+        if (wrap > 0.0) {
+            wrap = clamp(wrap, 0.0, 1.0);
+            float wndl = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
+            ndl = mix(ndl, wndl, 0.85 * wrap);
+            litBand = mix(litBand, smoothstep(0.04, 0.55, wndl), wrap);
+        }
+        vec3 cel = mix(albedo * materialParams.shadowTint, albedo * weatherKey() * 1.06, litBand);
         float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
-        vec3 finalColor = cel + materialParams.rimColor * rim + materialParams.emissiveColor;
+        vec3 finalColor = cel + materialParams.rimColor * rim + materialParams.emissiveColor
+                        + backlitTransmission(albedo, ndl);
 
         if (materialParams.fabricLayer.x > 0.5) {
             // Cull only the explicitly configured layer. Do not alter global ToonAlpha culling.
@@ -80,10 +225,33 @@ fragment {
             } else {
                 alpha *= coverage;
             }
-            finalColor = cel + fabricSatin(N, V, L, nv) * mask + materialParams.emissiveColor;
+            finalColor = cel + fabricSatin(N, V, L, nv) * mask + materialParams.emissiveColor
+                       + backlitTransmission(albedo, ndl);
         }
 
+        float wet = materialParams.wetness;
+        if (getMaterialGlobal1().w>1.5 && (materialParams.surfaceClass==2 || wet>0.001))
+            wet = max(wet,getMaterialGlobal2().w);
+        if (wet > 0.0) {
+            vec3 H = normalize(L + V);
+            float gloss = pow(clamp(dot(N, H), 0.0, 1.0),
+                              mix(72.0, 18.0, clamp(wet * 0.5, 0.0, 1.0)));
+            finalColor = finalColor * mix(1.0, 0.84, min(wet, 1.0))
+                       + weatherKey() * gloss * wet * 0.55;
+        }
         // Filament transparent blending expects premultiplied alpha.
+        finalColor += fxLocalLight(N, albedo);
+        if (maps.y > 0.5) {
+            vec2 rm = texture(materialParams_metallicRoughnessMap, getUV0()).gb
+                * vec2(materialParams.roughnessFactor, materialParams.metallicFactor);
+            float gloss = pow(max(0.0, dot(N, normalize(L+V))), mix(96.0, 4.0, rm.x));
+            finalColor = finalColor * (1.0 - 0.45 * rm.y)
+                + gloss * mix(vec3(0.04), albedo, rm.y) * (1.0 - 0.7 * rm.x);
+        }
+        if (maps.z > 0.5)
+            finalColor *= mix(1.0, texture(materialParams_occlusionMap, getUV0()).r, materialParams.aoStrength);
+        if (maps.w > 0.5)
+            finalColor += texture(materialParams_emissiveMap, getUV0()).rgb * materialParams.emissiveFactor;
         material.baseColor = vec4(finalColor * alpha, alpha);
     }
 }

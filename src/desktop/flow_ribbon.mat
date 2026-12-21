@@ -1,0 +1,46 @@
+material {
+    name : WaterEngineFlowRibbon,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    depthCulling : true,
+    flipUV : false,
+    requires : [ uv0, uv1 ],
+    parameters : [
+        { type : float3, name : bodyColor },
+        { type : float3, name : pulseColor },
+        { type : float4, name : window },
+        { type : float4, name : style },
+        { type : float4, name : motion }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 uv = getUV0();
+        float from = materialParams.window.x;
+        float to = materialParams.window.y;
+        if (uv.x < from || uv.x > to) { discard; }
+        float phase = materialParams.window.z;
+        float halfLength = materialParams.motion.x;
+        float d = abs(uv.x - phase);
+        if (materialParams.motion.y > 0.5) { d = min(d, 1.0-d); }
+        float hot = exp(-3.6 * pow(d / halfLength, 2.0));
+        float edge = abs(2.0 * uv.y - 1.0);
+        float soft = 1.0 - smoothstep(1.0-materialParams.style.x, 1.0, edge);
+        float taper = min(0.035, (to - from) * 0.28);
+        float ends = smoothstep(from, from+taper, uv.x) * (1.0-smoothstep(to-taper, to, uv.x));
+        // Advected radiance noise stays continuous through the mesh joins. No per-frame geometry upload.
+        float metre = (uv.x-phase) * materialParams.motion.z;
+        float lanes = 0.75 + 0.16*sin(19.0*metre + 8.0*edge)
+                         + 0.09*sin(41.0*metre - 21.0*edge);
+        float alpha = clamp(ends*soft*lanes*clamp(getUV1().x,0.0,1.0)*materialParams.style.y*
+                            (0.65+hot*0.35)*materialParams.window.w,0.0,1.0);
+        float center = 1.0 - smoothstep(0.0,0.92,edge);
+        vec3 rgb = materialParams.bodyColor*materialParams.style.z*(0.47+0.53*center) +
+                   materialParams.pulseColor*materialParams.style.w*hot*center;
+        material.baseColor = vec4(rgb*alpha, alpha);
+    }
+}

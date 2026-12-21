@@ -1,0 +1,48 @@
+material {
+    name : WaterEngineFlowVolume,
+    shadingModel : unlit,
+    blending : add,
+    culling : none,
+    depthWrite : false,
+    depthCulling : true,
+    flipUV : false,
+    requires : [ uv0, uv1 ],
+    parameters : [
+        { type : float3, name : bodyColor },
+        { type : float3, name : pulseColor },
+        { type : float4, name : window },
+        { type : float4, name : style },
+        { type : float4, name : motion },
+        { type : float4, name : volumeParams }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 uv = getUV0();
+        float from = materialParams.window.x;
+        float to = materialParams.window.y;
+        if (uv.x < from || uv.x > to) { discard; }
+        float phase = materialParams.window.z;
+        float halfLength = materialParams.motion.x;
+        float d = abs(uv.x - phase);
+        if (materialParams.motion.y > 0.5) { d = min(d, 1.0 - d); }
+        float hot = exp(-3.6 * pow(d / halfLength, 2.0));
+        float edge = abs(2.0 * uv.y - 1.0);
+        float radial = max(0.0, 1.0 - edge);
+        float layer = materialParams.volumeParams.z;
+        float body = pow(radial, 1.45 + layer * 0.75);
+        float taper = min(0.035, (to - from) * 0.28);
+        float ends = smoothstep(from, from + taper, uv.x) * (1.0 - smoothstep(to - taper, to, uv.x));
+        float metre = (uv.x - phase) * materialParams.motion.z;
+        float n = 0.5 + 0.5 * sin(7.0 * metre + 3.0 * edge + 2.0 * sin(13.0 * metre - 4.0 * edge));
+        float noise = clamp(mix(1.0, 0.55 + 0.9 * n, materialParams.volumeParams.y), 0.0, 2.0);
+        float alpha = clamp(ends * body * noise * materialParams.style.y * materialParams.window.w *
+                            (0.55 + 0.45 * hot) * clamp(getUV1().x, 0.0, 1.0), 0.0, 1.0);
+        float center = 1.0 - smoothstep(0.0, 0.92, edge);
+        vec3 rgb = materialParams.bodyColor * materialParams.style.z * (0.45 + 0.55 * center) +
+                   materialParams.pulseColor * materialParams.style.w * hot * (0.35 + 0.65 * center);
+        material.baseColor = vec4(rgb * alpha, alpha);
+    }
+}

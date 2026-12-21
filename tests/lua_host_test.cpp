@@ -1,4 +1,5 @@
 #include "waterengine/lua_host.hpp"
+#include "waterengine/runner/duel_intro.hpp"
 #include "waterengine/config/atomic_save.hpp"
 
 #include <chrono>
@@ -487,6 +488,32 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Preview stand-in must point at a registered image in a deferred frame.
+    {
+        LuaHost h;
+        h.register_ui_image("portraits/hero");
+        auto loaded=h.load_chunk("preview_standin_probe.lua",R"lua(
+            function on_runner_update()
+                local image={kind="image",asset="portraits/hero",x=1,y=1,w=100,h=100}
+                local rect={kind="rect",x=1,y=1,w=100,h=100,color="#000000FF"}
+                local opts={preview_fighter=1,preview_deferred=true,preview_standin=2}
+                assert(engine.set_ui_frame({rect,image},true,opts))
+                local function bad(frame,options)
+                    local ok,err=engine.set_ui_frame(frame,true,options)
+                    assert(not ok and err=="invalid_preview_standin")
+                end
+                opts.preview_standin=1; bad({rect,image},opts)
+                opts.preview_standin=3; bad({rect,image},opts)
+                opts.preview_standin=2; opts.preview_deferred=false; bad({rect,image},opts)
+            end
+        )lua");
+        auto output=h.eval_runner_update({}, {});
+        if (!loaded.ok || !output.ok || h.ui_frame().preview_standin!=2) {
+            std::cerr << "FAIL [preview_standin]: " << loaded.error << " " << output.error << '\n';
+            return 1;
+        }
+    }
+
     // Preview pointer events are presentation-only; malformed author options
     // fail atomically, without destroying the last accepted frame.
     {
@@ -598,6 +625,113 @@ int main(int argc, char** argv) {
         if (!h.eval_runner_update(frame,{}).ok) return 1;
     }
 
+    // Head-anchored commands take negative offsets but never accept input targets
+    // or mixed coordinate spaces. Headless callers see an absent capability.
+    {
+        LuaHost h;
+        const auto loaded=h.load_chunk("head_ui_probe.lua",R"lua(
+            function on_runner_update(state)
+                if state.tick==0 then
+                    assert(state.head_ui_anchors==nil)
+                    return
+                end
+                assert(state.head_ui_anchors==true)
+                local bar={kind="rect",x=-53,y=-15,w=106,h=12,color="#123456FF",head_seat=2}
+                local text={kind="text",x=8,y=-39,w=104,h=24,size=16,color="#FFFFFFFF",text="Seat 1",head_seat=1}
+                local function reject(key,value)
+                    local prev=bar[key]
+                    bar[key]=value
+                    local ok,reason=engine.set_ui_frame({bar})
+                    assert(not ok and reason=="invalid_ui_command",key)
+                    bar[key]=prev
+                end
+                reject("head_seat",3)
+                reject("head_seat",0)
+                reject("head_seat","2")
+                reject("id",1)
+                reject("kind","button")
+                reject("region",1)
+                reject("anchor",{x=0,y=0})
+                reject("pivot",{x=0,y=0})
+                reject("space","safe")
+                reject("space","viewport")
+                assert(engine.set_ui_frame({bar,text}))
+            end
+        )lua");
+        RunnerState state{};
+        const auto legacy=h.eval_runner_update(state,{});
+        state.tick=1;
+        state.head_ui_anchors=true;
+        const auto eval=h.eval_runner_update(state,{});
+        const auto& cmds=h.ui_frame().commands;
+        if (!loaded.ok || !legacy.ok || !eval.ok || cmds.size()!=2 ||
+            cmds[0].head_seat!=2 || cmds[0].x!=-53 || cmds[0].y!=-15 || cmds[1].head_seat!=1) {
+            std::cerr << "FAIL [head_ui]: " << loaded.error << " " << legacy.error << " " << eval.error << '\n';
+            return 1;
+        }
+    }
+
+    // The optional fifth CPU slot is passed through without assigning its policy.
+    {
+        LuaHost h;
+        const auto loaded=h.load_chunk("optional_cpu_slot_probe.lua",R"lua(
+            function on_runner_update()
+                local ok,reason=engine.start_match(1,2,"arena","versus",6)
+                assert(not ok and reason=="invalid_match_selection")
+                ok,reason=engine.start_match(1,2,"arena","versus",0)
+                assert(not ok and reason=="invalid_match_selection")
+                assert(engine.start_match(1,2,"arena","versus",5))
+            end
+        )lua");
+        const auto result=h.eval_runner_update(RunnerState{},{});
+        const auto request=h.take_runner_request();
+        if(!loaded.ok || !result.ok || !request || request->cpu!=5 || request->mode!="versus") {
+            std::cerr << "FAIL [optional_cpu_slot]: " << loaded.error << " " << result.error << '\n';
+            return 1;
+        }
+    }
+
+    // Offline intro is a host presentation clock, with an independent input gate.
+    {
+        LuaHost h;
+        const auto loaded=h.load_chunk("duel_intro_probe.lua",R"lua(
+            function on_runner_update(frame)
+                assert(frame.duel_intro_step==0)
+                local ok,err=engine.start_match(1,2,"arena","practice",1,240)
+                assert(not ok and err=="invalid_duel_intro")
+                ok,err=engine.start_match(1,2,"arena","versus",3,361)
+                assert(not ok and err=="invalid_duel_intro")
+                assert(engine.start_match(1,2,"arena","versus",3,240))
+            end
+        )lua");
+        RunnerState frame{};
+        frame.duel_intro_step=0;
+        const auto result=h.eval_runner_update(frame,{});
+        const auto request=h.take_runner_request();
+        if(!loaded.ok || !result.ok || !request || request->duel_intro_steps!=240 ||
+           request->cpu!=3 || request->mode!="versus") return 1;
+        waterengine::runner::DuelIntro intro;
+        constexpr we_match_input_v1 held{98,-70,5,5,0}, none{}, released{0,0,0,0,5},
+                                   fresh{-80,30,1,1,0};
+        if(intro.locked() || intro.cue() || intro.route(fresh).pressed!=1) return 1;
+        intro.start(240);
+        for(uint32_t i=0;i<240;++i) {
+            if(!intro.locked() || intro.cue()!=i) return 1;
+            const auto gated=intro.route(held);
+            if(gated.x || gated.z || gated.held || gated.pressed || gated.released) return 1;
+        }
+        if(intro.locked() || intro.cue()!=240) return 1;
+        const auto gated=intro.route(held);
+        const auto clean_release=intro.route(released);
+        const auto forwarded=intro.route(fresh);
+        if(gated.x || gated.z || gated.held || gated.pressed ||
+           clean_release.released || forwarded.pressed!=1 || forwarded.x!=-80 || forwarded.z!=30) return 1;
+        for(uint32_t i=243;i<360;++i) {
+            if(intro.cue()!=i) return 1;
+            intro.route(none);
+        }
+        if(intro.cue() || intro.route(fresh).pressed!=1) return 1;
+    }
     const auto init_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
     std::cout << "lua_host_test PASS lua=" << host.lua_runtime_version()
               << " manifest_sha=" << api::kManifestSha256.substr(0, 12)

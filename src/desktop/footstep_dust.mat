@@ -1,0 +1,24 @@
+material {
+    name : WaterEngineFootstepDust,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    depthCulling : true,
+    culling : none,
+    requires : [ uv0, color ],
+    parameters : [ { type : float3, name : tint } ]
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 p = getUV0() * 2.0 - 1.0;
+        vec4 instanceColor = getColor();
+        float r2 = dot(p, p);
+        float fade = exp(-3.75 * r2) * (1.0 - smoothstep(0.62, 1.0, r2));
+        float grains = 0.84 + 0.10*sin((p.x * 9.4 + p.y * 3.7 + instanceColor.g) * 3.1)
+                            + 0.06*sin((p.y * 11.6 - p.x * 8.1 + instanceColor.g) * 2.3);
+        float a = clamp(instanceColor.a * fade * grains, 0.0, 0.9);
+        material.baseColor = vec4(materialParams.tint * a, a);
+    }
+}
+

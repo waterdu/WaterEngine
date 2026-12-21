@@ -1,0 +1,32 @@
+material {
+    name : GlassSlab,
+    shadingModel : lit,
+    doubleSided : true,
+    refractionMode : screenspace,
+    refractionType : thin,
+    reflections : screenspace,
+    specularAntiAliasing : true,
+    parameters : [
+        { type : float4, name : baseColorFactor },
+        { type : float3, name : emissiveFactor },
+        { type : float, name : metallicFactor },
+        { type : float, name : roughnessFactor },
+        { type : float, name : normalScale },
+        { type : float, name : aoStrength },
+        { type : float, name : transmissionFactor },
+        { type : float, name : ior },
+        { type : float, name : slabThickness }
+    ]
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = materialParams.baseColorFactor;
+        material.emissive = vec4(materialParams.emissiveFactor, 0.0);
+        material.metallic = materialParams.metallicFactor;
+        material.roughness = materialParams.roughnessFactor;
+        material.ior = materialParams.ior;
+        material.transmission = materialParams.transmissionFactor;
+        material.microThickness = materialParams.slabThickness;
+    }
+}

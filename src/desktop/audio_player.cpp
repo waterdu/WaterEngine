@@ -1,6 +1,7 @@
 #include "audio_player.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -156,6 +157,49 @@ bool AudioPlayer::load_named_wav(const std::string& id, const std::string& wavPa
     slot = std::move(decoded);
     if (&slot==namedLoop_ || &slot==namedIntro_) set_bgm_playing(bgmPlaying_,true);
     return true;
+}
+
+bool AudioPlayer::set_music_layers(const std::vector<std::pair<std::string, float>>& layers, int fade_ms) {
+    const int fadeSamples = std::max(0, fade_ms) * kSampleRate / 1000;
+    std::vector<LayerVoice> next = std::move(layers_);
+    for (auto& layer : next) layer.keep = false;
+    bool any = false;
+    for (const auto& [id, volume] : layers) {
+        const auto it = named_.find(id);
+        if (it == named_.end() || it->second.empty()) continue;
+        any = true;
+        const float target = std::clamp(volume, 0.0f, 1.0f);
+        auto found = std::find_if(next.begin(), next.end(), [&](const LayerVoice& l) { return l.pcm == &it->second; });
+        if (found == next.end()) {
+            if (target <= 0.0f) continue;
+            next.insert(next.end(), LayerVoice{&it->second, 0, fadeSamples > 0 ? 0.0f : target,
+                                               target, fadeSamples, true});
+            continue;
+        }
+        found->keep = true;
+        found->target = target;
+        found->fade_remaining = fadeSamples;
+        if (fadeSamples == 0) found->gain = target;
+    }
+    for (auto& layer : next) {
+        if (!layer.keep) {
+            layer.target = 0.0f;
+            layer.fade_remaining = fadeSamples;
+            if (fadeSamples == 0) layer.gain = 0.0f;
+        }
+    }
+    if (fadeSamples == 0)
+        std::erase_if(next, [](const LayerVoice& l) { return !l.keep && l.gain <= 1e-5f; });
+    layers_ = std::move(next);
+    return any || layers.empty();
+}
+
+float AudioPlayer::layer_gain(std::string_view id) const {
+    const auto it = named_.find(id);
+    if (it == named_.end()) return 0.0f;
+    for (const auto& layer : layers_)
+        if (layer.pcm == &it->second) return layer.gain;
+    return 0.0f;
 }
 
 bool AudioPlayer::play_named(std::string_view id, float gain) {
@@ -317,32 +361,79 @@ bool AudioPlayer::trigger(waterengine::audio::AudioEventKey key, float gain) {
     return scheduler_.submit(key, gain);
 }
 
-size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
-    const auto batch = scheduler_.drain_pending();
-    if (!scheduler_.suspended()) {
-        for (const auto& cue : batch) {
-            if (voices_.size() >= scheduler_.config().max_concurrent * 2u) {
-                voices_.erase(voices_.begin());
-            }
-            voices_.push_back(ActiveVoice{&clipFor(cue.key.cue), 0, cue.gain});
+bool AudioPlayer::define_music_state(std::string id,
+                                     const std::vector<std::pair<std::string, float>>& layers,
+                                     int fade_ms) {
+    std::vector<waterengine::audio::MusicLayerWeight> weights;
+    weights.reserve(layers.size());
+    for (const auto& [name, volume] : layers) weights.push_back({name, volume});
+    return director_.define_state(std::move(id), std::move(weights), fade_ms);
+}
+
+bool AudioPlayer::set_music_state(std::string_view id, waterengine::audio::MusicQuantize quantize) {
+    return director_.set_state(std::string(id), quantize);
+}
+
+bool AudioPlayer::trigger_music_stinger(std::string_view id, float duck_gain, int duck_ms,
+                                        waterengine::audio::MusicQuantize quantize) {
+    return director_.trigger_stinger(std::string(id), duck_gain, duck_ms, quantize);
+}
+
+void AudioPlayer::apply_music_event(const waterengine::audio::MusicEvent& event) {
+    using Kind = waterengine::audio::MusicEvent::Kind;
+    if (event.kind == Kind::StateChanged) {
+        const auto* def = director_.state(event.name);
+        if (!def) return;
+        std::vector<std::pair<std::string, float>> valid;
+        for (const auto& layer : def->layers) {
+            const auto it = named_.find(layer.layer);
+            if (it != named_.end() && !it->second.empty()) valid.emplace_back(layer.layer, layer.volume);
         }
+        (void)set_music_layers(valid, def->fade_ms);
+        return;
     }
-
-    if (!out || count == 0 || scheduler_.suspended()) {
-        return 0;
+    if (event.kind == Kind::Stinger) {
+        const auto it = named_.find(event.name);
+        if (it == named_.end() || it->second.empty()) return;
+        if (voices_.size() >= scheduler_.config().max_concurrent * 2u) voices_.erase(voices_.begin());
+        voices_.push_back(ActiveVoice{&it->second, 0, 1.0f});
+        duckTriggerGain_ = std::clamp(event.duck_gain, 0.0f, 1.0f);
+        duckGain_ = std::min(duckGain_, duckTriggerGain_);
+        duckHoldRemaining_ = size_t(std::max(0, event.duck_ms)) * size_t(kSampleRate) / 1000u;
     }
+}
 
-    const auto& intro=selected_intro();
-    const auto& loop=selected_loop();
+float AudioPlayer::next_duck_sample() {
+    const float target = duckHoldRemaining_ > 0 ? duckTriggerGain_ : 1.0f;
+    if (duckHoldRemaining_ > 0) --duckHoldRemaining_;
+    const float coeff = target < duckGain_ ? 0.02f : 0.004f;
+    duckGain_ += (target - duckGain_) * coeff;
+    if (std::abs(target - duckGain_) < 1e-4f) duckGain_ = target;
+    return duckGain_;
+}
+
+bool AudioPlayer::render_mix_segment(float* out, size_t count, std::span<const float> story) {
+    const auto& intro = selected_intro();
+    const auto& loop = selected_loop();
     const bool hasBgm = bgmPlaying_ && (!loop.empty() || !intro.empty());
-    if (!hasBgm && voices_.empty()) {
-        return 0;
+    if (!hasBgm && voices_.empty() && layers_.empty() && story.empty()) {
+        // Keep the stinger duck envelope moving even if only SFX are audible.
+        for (size_t i = 0; i < count; ++i) (void)next_duck_sample();
+        return false;
     }
 
-    std::fill(out, out + count, 0.0f);
-    bool anySample = false;
+    duckScratch_.resize(count);
+    for (size_t i = 0; i < count; ++i) duckScratch_[i] = next_duck_sample();
 
+    bool anySample = false;
     const float bgmGain = masterVolume_ * bgmVolume_;
+    // Story stems share master/music gain and authored ducking, while legacy
+    // short cues and the E7 layer cursors still use their original paths.
+    for(std::size_t i=0;i<story.size();++i){
+        const float v=story[i]*bgmGain*duckScratch_[i];
+        out[i]+=v;
+        anySample|=v!=0.f;
+    }
     const auto bgm_filter_sample = [&](float sample) {
         if (filterRampRemaining_ > 0) {
             currentCutoffHz_ = std::clamp(currentCutoffHz_ + cutoffStep_, 20.0f, 24000.0f);
@@ -368,7 +459,7 @@ size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
                 const size_t introLen = intro.size();
                 const size_t take = std::min(count - i, introLen - bgmCursor_);
                 for (size_t k = 0; k < take; ++k)
-                    out[i + k] += bgm_filter_sample(intro[bgmCursor_ + k] * bgmGain);
+                    out[i + k] += bgm_filter_sample(intro[bgmCursor_ + k] * bgmGain) * duckScratch_[i + k];
                 bgmCursor_ += take;
                 i += take;
                 if (bgmCursor_ >= introLen) {
@@ -381,7 +472,7 @@ size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
                 if (bgmLen == 0) break;
                 const size_t take = std::min(count - i, bgmLen - bgmCursor_);
                 for (size_t k = 0; k < take; ++k)
-                    out[i + k] += bgm_filter_sample(loop[bgmCursor_ + k] * bgmGain);
+                    out[i + k] += bgm_filter_sample(loop[bgmCursor_ + k] * bgmGain) * duckScratch_[i + k];
                 bgmCursor_ += take;
                 i += take;
                 if (bgmCursor_ >= bgmLen) bgmCursor_ = 0;
@@ -408,13 +499,96 @@ size_t AudioPlayer::render_mix_samples(float* out, size_t count) {
         }
     }
 
-    if (!anySample) return 0;
+    const bool layersActive = std::any_of(layers_.begin(), layers_.end(), [](const LayerVoice& l) {
+        return l.gain > 1e-5f || l.target > 1e-5f;
+    });
+    if (anySample || layersActive) {
+        const float layerScale = masterVolume_ * bgmVolume_;
+        for (auto it = layers_.begin(); it != layers_.end(); ) {
+            const auto& pcm = *it->pcm;
+            if (pcm.empty()) { it = layers_.erase(it); continue; }
+            for (size_t i = 0; i < count; ++i) {
+                out[i] += pcm[it->cursor] * it->gain * layerScale * duckScratch_[i];
+                if (it->fade_remaining > 0) {
+                    const int remaining = it->fade_remaining;
+                    it->gain += (it->target - it->gain) / float(std::max(remaining, 1));
+                    if (--it->fade_remaining == 0) it->gain = it->target;
+                }
+                it->cursor += 1;
+                if (it->cursor >= pcm.size()) it->cursor = 0;
+            }
+            if (!it->keep && it->gain <= 1e-5f && it->target <= 0.0f) it = layers_.erase(it);
+            else ++it;
+        }
+        anySample = true;
+    }
 
     // Soft-clip via tanh so concurrent BGM + SFX voices never clip or pop.
     for (size_t i = 0; i < count; ++i) {
         out[i] = std::tanh(out[i]);
     }
-    return count;
+    return anySample;
+}
+
+size_t AudioPlayer::render_mix_samples(float* out, size_t count, std::span<const float> story) {
+    story=story.first(std::min(story.size(),count));
+    const auto batch = scheduler_.drain_pending();
+    if (!scheduler_.suspended()) {
+        for (const auto& cue : batch) {
+            if (voices_.size() >= scheduler_.config().max_concurrent * 2u) {
+                voices_.erase(voices_.begin());
+            }
+            voices_.push_back(ActiveVoice{&clipFor(cue.key.cue), 0, cue.gain});
+        }
+    }
+
+    if (!out || count == 0 || scheduler_.suspended()) {
+        return 0;
+    }
+
+    const auto advance = director_.advance(count);
+    std::fill(out, out + count, 0.0f);
+    bool anySample = false;
+    size_t cursor = 0;
+    size_t eventIndex = 0;
+    while (cursor < count) {
+        while (eventIndex < advance.events.size() &&
+               size_t(advance.events[eventIndex].offset) <= cursor) {
+            apply_music_event(advance.events[eventIndex]);
+            ++eventIndex;
+        }
+        size_t next = count;
+        if (eventIndex < advance.events.size())
+            next = std::clamp<size_t>(size_t(advance.events[eventIndex].offset), cursor, count);
+        if (next > cursor) {
+            const auto start=std::min(cursor,story.size());
+            if (render_mix_segment(out+cursor,next-cursor,
+                    story.subspan(start,std::min(story.size()-start,next-cursor))))anySample=true;
+            cursor = next;
+        } else if (cursor == next && eventIndex < advance.events.size() &&
+                   size_t(advance.events[eventIndex].offset) <= cursor) {
+            // Apply events that land on the exact segment boundary before
+            // rendering the following segment.
+            apply_music_event(advance.events[eventIndex]);
+            ++eventIndex;
+        } else {
+            break;
+        }
+    }
+    return anySample ? count : 0;
+}
+
+bool AudioPlayer::pump_story(std::span<const float> pcm) {
+    if(!stream_ || scheduler_.suspended() || pcm.empty() || pcm.size()>800u)return false;
+    std::array<float,800> out{};
+    // While story transport is active keep queue delay under two 60Hz
+    // frames (not a physical speaker-driver latency measurement).
+    const int queued=SDL_GetAudioStreamQueued(stream_);
+    const bool room=queued>=0 && queued+int(pcm.size()*sizeof(float))<=int(1600u*sizeof(float));
+    (void)render_mix_samples(out.data(),pcm.size(),pcm);
+    // Render legacy cursors even when late; discarding this block preserves
+    // the current story time instead of serially replaying delayed blocks.
+    return room && SDL_PutAudioStreamData(stream_,out.data(),int(pcm.size()*sizeof(float)));
 }
 
 void AudioPlayer::pump() {

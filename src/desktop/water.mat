@@ -1,0 +1,186 @@
+material {
+    linearFog : true,
+    name : WaterSurface,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    parameters : [
+        { type : float4,    name : waterColor },
+        { type : sampler2d, name : reflectionMap },
+        { type : sampler2d, name : sceneDepth },
+        { type : float4,    name : waveParams },
+        { type : float4,    name : waterParams },
+        { type : float4,    name : depthParams },
+        { type : float3,    name : sunDir },
+        { type : float4,    name : sunColor },
+        { type : sampler2d, name : refractionColor },
+        { type : sampler2d, name : refractionDepth },
+        { type : float4, name : refractionParams },
+        { type : float4[8], name : rippleGeometry },
+        { type : float4[2], name : rippleStrengths },
+    {type : sampler2d,name : styleField},{type : float,name : styleEnabled}
+    ]
+}
+
+vertex {
+    // waveParams = (flowYawRad, flowSpeed, waveScaleM, waveAmplitudeM)
+    // waterParams = (timeSeconds, reflectionStrength, rippleStrength, foamStrength)
+    float vertexWave(vec2 p, float time) {
+        float yaw = materialParams.waveParams.x;
+        vec2 dir = vec2(cos(yaw), sin(yaw));
+        float scale = max(materialParams.waveParams.z, 0.1);
+        float phase = dot(p, dir) / scale * 6.2831853 + time * materialParams.waveParams.y * 1.6;
+        float h = sin(phase) * 0.62 + sin(phase * 0.53 + 1.7) * 0.38;
+        return h * materialParams.waveParams.w;
+    }
+    void materialVertex(inout MaterialVertexInputs material) {
+        vec3 wp = material.worldPosition.xyz + getWorldOffset();
+        wp.y += vertexWave(wp.xz, materialParams.waterParams.x);
+        material.worldPosition.xyz = wp - getWorldOffset();
+    }
+}
+
+fragment {
+    #include "style_front_field.glsl"
+#include "water_optics_shared.glsl"
+    float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+    }
+    float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+    float sourceWaves(vec2 p) {
+        float value=0.0;
+        for (int i=0; i<8; ++i) {
+            if (float(i)>=materialParams.refractionParams.y) break;
+            vec4 a=materialParams.rippleGeometry[i];
+            float x=(length(p-a.xy)-a.z)/max(a.w,0.02);
+            float decay=materialParams.rippleStrengths[i/4][i%4];
+            value+=weWaterRingProfile(x,a.z,decay);
+        }
+        return clamp(value,-1.6,1.6);
+    }
+    float waveField(vec2 p, float time) {
+        float yaw = materialParams.waveParams.x;
+        float speed = materialParams.waveParams.y;
+        vec2 dir = vec2(cos(yaw), sin(yaw));
+        vec2 perp = vec2(-dir.y, dir.x);
+        float scale = max(materialParams.waveParams.z, 0.1);
+        vec2 q = p / scale;
+        float t = time * speed;
+        float ripple = materialParams.waterParams.z;
+        float h = sin(dot(q, dir) * 6.2831853 + t * 1.6) * 0.50;
+        h += sin(dot(q, perp) * 9.424778 - t * 2.1 + 1.3) * 0.24;
+        h += sin(dot(q, normalize(dir + perp * 0.45)) * 15.70796 + t * 2.8 + 0.7)
+             * (0.10 + 0.16 * ripple);
+        h += (valueNoise(q * 3.1 + dir * t * 0.45) - 0.5) * 0.36;
+        h += (valueNoise(q * 7.3 - perp * t * 0.7) - 0.5) * (0.12 + 0.22 * ripple);
+        return h + (materialParams.refractionParams.y>0.0 ? sourceWaves(p) : 0.0);
+    }
+    float waveCrest(vec2 p, float time) {
+        float yaw = materialParams.waveParams.x;
+        vec2 dir = vec2(cos(yaw), sin(yaw));
+        float scale = max(materialParams.waveParams.z, 0.1);
+        float phase = dot(p, dir) / scale * 6.2831853 + time * materialParams.waveParams.y * 1.6;
+        return sin(phase) * 0.62 + sin(phase * 0.53 + 1.7) * 0.38;
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec3 wp = getWorldPosition() + getWorldOffset();
+        float time = materialParams.waterParams.x;
+        float amp = materialParams.waveParams.w;
+        if (materialParams.refractionParams.y>0.0) amp=max(amp,0.013);
+        float scale = max(materialParams.waveParams.z, 0.1);
+        float eps = max(scale * 0.045, 0.04);
+        float h0 = waveField(wp.xz, time);
+        float hx = waveField(wp.xz + vec2(eps, 0.0), time);
+        float hz = waveField(wp.xz + vec2(0.0, eps), time);
+        // Actual height = field * amplitude; slope = dH/dx.
+        float slopeScale = amp / eps * 2.2;
+        vec3 N = normalize(vec3(-(hx - h0) * slopeScale, 1.0, -(hz - h0) * slopeScale));
+        vec3 V = normalize(getWorldViewVector());
+        float ndv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = weWaterFresnel(ndv);
+
+        vec3 screen = getNormalizedViewportCoord();
+        vec2 uv = uvToRenderTargetUV(screen.xy);
+        // Reflection lookup: mirrored planar render target, distorted by wave normals.
+        vec2 distort = N.xz * (0.028 + 0.022 * materialParams.waterParams.z);
+        vec2 reflUv = clamp(uv + distort, vec2(0.002), vec2(0.998));
+        vec3 reflection = textureLod(materialParams_reflectionMap, reflUv, 0.0).rgb;
+        float reflectionStrength = clamp(materialParams.waterParams.y, 0.0, 1.0);
+        vec3 body = materialParams.waterColor.rgb;
+        if(materialParams.styleEnabled>.5)body=weStyleInk(weStyleAt(wp),body,2,.68);
+        float crest = clamp(waveCrest(wp.xz, time) * 0.5 + 0.5, 0.0, 1.0);
+        body *= 0.82 + 0.32 * crest;
+
+        // Sun glint from the perturbed normal.
+        vec3 R = reflect(-V, N);
+        vec3 L = normalize(materialParams.sunDir);
+        float glint = pow(max(dot(R, L), 0.0), 180.0);
+        body += materialParams.sunColor.rgb * (glint * 0.85 + glint * glint * 0.5);
+
+        // Rain/ripple foam: sparse animated bright specks near wave crests.
+        float foam = materialParams.waterParams.w;
+        float foamNoise = valueNoise(wp.xz * 2.7 + vec2(time * 0.35, -time * 0.27));
+        float foamMask = smoothstep(0.58, 0.86, foamNoise + crest * 0.18) * foam;
+        body = mix(body, vec3(0.88, 0.92, 0.95), clamp(foamMask, 0.0, 0.85));
+
+        float surfaceAlpha = clamp(materialParams.waterColor.a, 0.05, 0.98);
+        float alpha = surfaceAlpha;
+        float absorption = 0.0;
+        if (materialParams.depthParams.x > 0.5) {
+            float sceneD = textureLod(materialParams_sceneDepth, uv, 0.0).r;
+            if (sceneD > 0.0000001) {
+                highp vec4 scene = getViewFromClipMatrix() * vec4(screen.xy * 2.0 - 1.0, sceneD, 1.0);
+                highp float sceneDepth = -scene.z / max(scene.w, 0.00001);
+                highp float waterDepth = -(getViewFromWorldMatrix() * vec4(wp, 1.0)).z;
+                float thickness = max(sceneDepth - waterDepth, 0.0);
+                // Shallow water shows the bed; deep water converges to authored opacity.
+                float deep = 1.0 - exp(-thickness * max(materialParams.depthParams.y, 0.01));
+                alpha = clamp(mix(surfaceAlpha * 0.35, surfaceAlpha, deep), 0.06, 0.98);
+                // A thin bright shoreline band where thickness is small.
+                float shore = (1.0 - smoothstep(0.0, 0.55, thickness)) *
+                              (0.35 + 0.65 * foamNoise) * (0.25 + 0.45 * foam);
+                body = mix(body, vec3(0.86, 0.91, 0.95), clamp(shore * 0.6, 0.0, 0.65));
+                absorption = deep;
+            }
+        }
+        // Sample the actual opaque view at a displaced screen coordinate, not
+        // a texture named "water". Keep foreground pixels out of the refracted ray.
+        if (materialParams.refractionParams.x > 0.0) {
+            highp float surfaceZ = -(getViewFromWorldMatrix() * vec4(getWorldPosition(), 1.0)).z;
+            highp vec2 displacedScreen = clamp(screen.xy + N.xz * materialParams.refractionParams.x *
+                (0.022 + 0.015 * materialParams.waterParams.z), vec2(0.003), vec2(0.997));
+            highp vec2 bent = uvToRenderTargetUV(displacedScreen.xy);
+            highp float bentD = textureLod(materialParams_refractionDepth,bent,0.0).r;
+            highp vec4 bentView = getViewFromClipMatrix() * vec4(displacedScreen * 2.0 - 1.0,bentD,1.0);
+            highp float bentZ = -bentView.z / max(bentView.w,0.00001);
+            if (bentD > 0.0000001 && bentZ > surfaceZ + 0.052) {
+                float span = clamp(bentZ-surfaceZ,0.0,18.0);
+                vec3 through = textureLod(materialParams_refractionColor,bent,0.0).rgb;
+                vec3 transmission = weWaterTransmission(span,materialParams.depthParams.y);
+                vec3 bentBody = through*transmission + body*(1.0-transmission);
+                float lensMix = materialParams.refractionParams.x * (1.0-fresnel) * (1.0-0.35*foamMask);
+                body = mix(body,bentBody,clamp(lensMix,0.0,1.0));
+                alpha = mix(alpha,1.0,clamp(lensMix,0.0,1.0));
+            }
+        }
+
+        float reflMix = clamp(fresnel * reflectionStrength + 0.12 * reflectionStrength, 0.0, 0.92);
+        vec3 color = mix(body, reflection, reflMix);
+        // Off-screen / disabled reflection falls back to body + sky tint already
+        // present in the 1x1 fallback texture, so no branch is required.
+        material.baseColor = vec4(color, alpha);
+    }
+}

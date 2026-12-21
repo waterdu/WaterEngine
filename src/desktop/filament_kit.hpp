@@ -84,7 +84,15 @@ filament::Texture* createWhiteTexture(filament::Engine& engine);
 enum class ToonSlotResult { applied, missing, ambiguous, incompatible };
 ToonSlotResult applyToonSlot(filament::gltfio::FilamentInstance& instance,std::string_view slot,
                             std::optional<uint32_t> tint_rgb,std::optional<uint32_t> emissive_rgb,
-                            float emissive_strength);
+                            float emissive_strength,
+                            std::optional<int> translucency_percent = std::nullopt,
+                            std::optional<int> wetness_percent = std::nullopt,
+                            std::optional<int> procedural_cutout_percent = std::nullopt,
+                            std::optional<int> skin_wrap_percent = std::nullopt,
+                            std::optional<int> triplanar_rock_percent = std::nullopt,
+                            std::optional<int> surface_class = std::nullopt,
+                            std::optional<int> vertex_color_percent = std::nullopt,
+                            filament::MaterialInstance** bound = nullptr);
 
 struct FabricAppearance {
     float optical_depth{};  // Beer-Lambert optical depth at normal incidence

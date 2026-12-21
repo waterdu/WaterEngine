@@ -83,6 +83,7 @@ bool test_crossfade_and_weights() {
     std::vector<AnimClip> clips;
     clips.push_back(make_clip("idle", 2.0f, 0.0f, 1.0));   // at t=1: root.x=2, child.y=0
     clips.push_back(make_clip("attack", 0.0f, 4.0f, 1.0)); // at t=1: root.x=0, child.y=4
+    clips.back().morph_tracks.push_back({1,Interpolation::Linear,{0.f,1.f},{0.f,1.f,1.f,0.f}});
 
     auto player = AnimPlayer::create(bones, std::move(clips));
     if (!player) return false;
@@ -100,6 +101,13 @@ bool test_crossfade_and_weights() {
     q.previous_seconds = 1.0;
     q.previous_playback = Playback::Hold;
     q.blend_alpha = 0.5f;
+    const float defaults[]{0.f,1.f};
+    float face[2]{};
+    if (!player->evaluate_morph(q,1,defaults,face) || face[0]!=.5f || face[1]!=.5f) return false;
+    auto loop=q;
+    loop.current_playback=Playback::Loop;
+    loop.current_seconds=1.5;
+    if (!player->evaluate_morph(loop,1,defaults,face) || face[0]!=.25f || face[1]!=.75f) return false;
 
     if (!player->evaluate(q, local, model)) return false;
     if (!near(model[0].m[0][3], 1.0f) || !near(model[1].m[0][3], 2.0f) || !near(model[1].m[1][3], 2.0f)) {

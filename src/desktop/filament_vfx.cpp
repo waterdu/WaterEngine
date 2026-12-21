@@ -1,4 +1,5 @@
 #include "filament_vfx.hpp"
+#include "style_front_binding.hpp"
 
 #include "filament_kit.hpp"
 
@@ -353,7 +354,9 @@ bool FilamentVfxRenderer::allocate_subpool(SubPool& pool, const SharedGeometry& 
             .build(*engine_, ent);
         setEntityTransform(tm, ent, hidden);
         scene_->addEntity(ent);
-        pool.slots.push_back(PoolSlot{ent, mi, 0});
+        mi->setParameter("fxSceneDepth",fallback_white_,sampler_);
+        bind_world_style(mi,nullptr,fallback_white_);
+        pool.slots.push_back(PoolSlot{ent, mi});
     }
     pool.used = 0;
     return true;
@@ -431,7 +434,46 @@ void FilamentVfxRenderer::apply_material_params(PoolSlot& slot, const vfx::VfxDr
     });
 }
 
+void FilamentVfxRenderer::bind_style_field(filament::Texture* field) noexcept {
+    if(!initialized_)return;
+    if(!field&&!style_field_)return;
+    const auto bind=[&](SubPool& pool){
+        const auto count=field?pool.used:pool.slots.size();
+        for(size_t i=0;i<count;++i){
+            auto& slot=pool.slots[i];
+            if(slot.bound_style!=field){bind_world_style(slot.mi,field,fallback_white_);slot.bound_style=field;}
+        }
+    };
+    for(auto* pool:{&pool_billboard_,&pool_trail_,&pool_beam_,&pool_quad_,&pool_ring_,
+                    &pool_crescent_,&pool_slash_triple_,&pool_octa_,&pool_disc_})bind(*pool);
+    for(auto& pool:pool_prisms_)bind(pool);
+    style_field_=field;
+}
+void FilamentVfxRenderer::bind_soft_depth(filament::Texture* depth) noexcept {
+    if(!initialized_)return;
+    const TextureSampler nearest(TextureSampler::MinFilter::NEAREST,TextureSampler::MagFilter::NEAREST,
+                                 TextureSampler::WrapMode::CLAMP_TO_EDGE);
+    const auto bind=[&](SubPool& pool) {
+        for(size_t i=0;i<pool.used;++i) {
+            auto& s=pool.slots[i];
+            auto* tex=depth && s.soft_depth_m>0.f ? depth : fallback_white_;
+            const float range=tex==depth ? s.soft_depth_m : 0.f;
+            if(s.bound_depth!=tex || (depth && s.soft_depth_m>0.f)){
+                s.mi->setParameter("fxSceneDepth",tex,nearest);
+                s.bound_depth=tex;
+            }
+            if(s.bound_soft_m!=range) {
+                s.mi->setParameter("fxSoftMeters",range);
+                s.bound_soft_m=range;
+            }
+        }
+    };
+    for(auto* pool:{&pool_billboard_,&pool_trail_,&pool_beam_,&pool_quad_,&pool_ring_,
+                    &pool_crescent_,&pool_slash_triple_,&pool_octa_,&pool_disc_})bind(*pool);
+    for(auto& pool:pool_prisms_)bind(pool);
+}
 FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> items, float3 camera_eye) noexcept {
+    wants_soft_depth_=false;
     FilamentVfxStats stats{};
     if (!initialized_ || !engine_) return stats;
 
@@ -447,6 +489,7 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
     for (auto& p:pool_prisms_) p.used=0;
 
     auto& tm = engine_->getTransformManager();
+    auto& rm = engine_->getRenderableManager();
 
     for (const auto& item : items) {
         if (item.color.a <= 1e-4f) continue;
@@ -508,6 +551,13 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
             xform = mat4f::translation(pos) * rotation * mat4f::scaling(scl);
         }
 
+        const uint8_t layer=item.main_view_only?main_only_vfx_layer:uint8_t{1};
+        if(layer!=slot.layer_mask){
+            rm.setLayerMask(rm.getInstance(slot.entity),uint8_t(1u|main_only_vfx_layer),layer);
+            slot.layer_mask=layer;
+        }
+        slot.soft_depth_m=item.soft_depth_m;
+        wants_soft_depth_|=item.soft_depth_m>0.f;
         apply_material_params(slot, item);
         setEntityTransform(tm, slot.entity, xform);
         ++stats.rendered;
@@ -534,6 +584,7 @@ FilamentVfxStats FilamentVfxRenderer::sync(std::span<const vfx::VfxDrawItem> ite
 }
 
 void FilamentVfxRenderer::hide_all() noexcept {
+    wants_soft_depth_=false;
     if (!initialized_ || !engine_) return;
     auto& tm = engine_->getTransformManager();
     const mat4f hidden = offstageMatrix();

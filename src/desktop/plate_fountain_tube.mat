@@ -1,0 +1,95 @@
+material {
+    name : NativeFountainTube,
+    shadingModel : unlit,
+    culling : none,
+    blending : transparent,
+    depthCulling : false,
+    depthWrite : true,
+    requires : [uv0],
+    variantFilter : [skinning, shadowReceiver, vsm],
+    variables : [jetPoint,jetNormal],
+    parameters : [
+        {type : samplerCubemap, name : panorama},
+        {type : sampler2d, name : sourceColor}, {type : float2, name : sourceLens},
+        {type : sampler2d, name : sourceDepth}, {type : float2, name : sourceDepthLens},
+        {type : float3, name : drawEye}, {type : float3, name : drawUp},
+        {type : float3, name : basinEye}, {type : float3, name : basinU},
+        {type : float3, name : basinV}, {type : float3, name : basinBack},
+        {type : float3, name : currentEye},
+        {type : float3, name : spout}, {type : float3, name : landing},
+        {type : float4, name : shape}, // rise, radius, surface height, mirror 0/1
+        {type : float4, name : phase}, // begin/head u, seconds, seed
+        {type : float3, name : waterTint}, {type : float3, name : sunDir},
+        {type : float, name : hasHdr}
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs m) {
+        const float tau=6.2831853;
+        float u=mix(materialParams.phase.x,materialParams.phase.y,m.uv0.x);
+        float theta=tau*m.uv0.y;
+        vec4 s=materialParams.shape;
+        float phase=18.0*u-9.0*materialParams.phase.z+.0017*materialParams.phase.w;
+        vec3 axis=normalize(materialParams.landing-materialParams.spout+vec3(0.0,0.0,4.0*s.x*(1.0-2.0*u)));
+        vec3 x=normalize(cross(axis,abs(axis.z)>.94?vec3(1.0,0.0,0.0):vec3(0.0,0.0,1.0)));
+        vec3 y=normalize(cross(axis,x));
+        float wave=s.y*max(0.0,sin(3.14159265*u));
+        vec3 flow=mix(materialParams.spout,materialParams.landing,u)+vec3(0,0,4.0*s.x*u*(1.0-u));
+        flow+=x*(.12*wave*sin(phase))+y*(.09*wave*cos(.73*phase));
+        vec3 normal=normalize(cos(theta)*x+sin(theta)*y);
+        float r=s.y*(1.0-.55*pow(u,4.0))*(1.0+.123*sin(phase)+.065*sin(1.83*phase+2.0));
+        float rough=1.0+.08*sin(3.0*theta-6.0*phase)*sin(3.14159265*u);
+        vec3 p=flow+normal*r*rough;
+        if(s.w>.5){ p.z=2.0*s.z-p.z;normal.z=-normal.z; }
+        vec3 srel=p-materialParams.basinEye;
+        vec3 world=vec3(dot(srel,materialParams.basinU),dot(srel,materialParams.basinV),dot(srel,materialParams.basinBack));
+        // A native world-view layer in the composited plate has the opposite raw Y from
+        // a direct offscreen view. Preserve eye depth while matching the already-oriented plate.
+        if(s.w<.5)world-=2.0*dot(world-materialParams.drawEye,materialParams.drawUp)*materialParams.drawUp;
+        m.worldPosition=vec4(world-getWorldOffset(),1.0);
+        m.jetPoint=vec4(p,u);
+        m.jetNormal=vec4(normal,theta);
+    }
+}
+fragment {
+#include "water_optics_shared.glsl"
+    void material(inout MaterialInputs m) {
+        prepareMaterial(m);
+        vec3 normal=normalize(variable_jetNormal.xyz);
+        vec3 eye=normalize(materialParams.currentEye-variable_jetPoint.xyz);
+        if(dot(normal,eye)<0.0)normal=-normal;
+        float fresnel=weWaterFresnel(dot(normal,eye));
+        vec3 reflected=reflect(-eye,normal);
+        vec3 sky=vec3(.27,.47,.58);
+        if(materialParams.hasHdr>.5)
+            sky=textureLod(materialParams_panorama,normalize(vec3(reflected.x,reflected.z,-reflected.y)),0.0).rgb;
+        vec3 tint=materialParams.waterTint;
+        float u=variable_jetPoint.w;
+        float sub=pow(max(0.0,sin(84.0*u-materialParams.phase.z*27.0+variable_jetNormal.w*5.0)),3.0);
+        float foam=smoothstep(.79,1.0,u)*(.24+.51*sub);
+        float glint=pow(max(0.0,dot(normalize(materialParams.sunDir),reflected)),28.0);
+        vec3 body=mix(tint*.69+.055,sky*1.1+.065,clamp(.23+.51*fresnel,0.0,.85));
+        vec3 reference=variable_jetPoint.xyz-materialParams.basinEye;
+        float sourceZ=max(.05,-dot(reference,materialParams.basinBack));
+        vec2 uv=.5+vec2(dot(reference,materialParams.basinU),-dot(reference,materialParams.basinV))/
+                    (materialParams.sourceLens*sourceZ);
+        if(materialParams.shape.w<.5 && all(greaterThan(uv,vec2(0.001)))&&all(lessThan(uv,vec2(.999)))) {
+            // Use the matched pre-reprojection geometry depth, never the Y-reoriented draw depth.
+            vec2 code=round(texture(materialParams_sourceDepth,uv).rg*255.0);
+            float raw=dot(code,vec2(256.0,1.0));
+            float z=materialParams.sourceDepthLens.x+materialParams.sourceDepthLens.y*(raw-1.0)/65534.0;
+            if(raw>0.0&&z+.045<sourceZ)discard;
+        }
+        uv+=vec2(dot(normal,materialParams.basinU),-dot(normal,materialParams.basinV))*.013*(1.0-fresnel);
+        if(all(greaterThan(uv,vec2(.006)))&&all(lessThan(uv,vec2(.994)))){
+            vec4 through=texture(materialParams_sourceColor,uv);
+            body=mix(body,through.rgb*vec3(.64,.85,.91),.24*(1.0-fresnel)*through.a);
+        }
+        body+=vec3(.62,.72,.72)*foam+vec3(1.0,.91,.73)*glint*.37;
+        float alpha=clamp(.49+.33*fresnel+.17*foam,0.0,.94);
+        if(materialParams.shape.w>.5){
+            body*=.59;alpha*=.78;
+        }
+        m.baseColor=vec4(body*alpha,alpha);
+    }
+}

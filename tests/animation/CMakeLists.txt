@@ -27,6 +27,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_include_directories(glb_clip_test PRIVATE ../../include)
 
     add_executable(anim_player_test anim_player_test.cpp
+        ../../src/animation/glb_clip.cpp
         ../../src/animation/anim_player.cpp
         ../../src/animation/pose_blend.cpp
         ../../src/animation/skinning.cpp
@@ -55,6 +56,17 @@ else()
 
     add_executable(anim_player_test anim_player_test.cpp)
     target_link_libraries(anim_player_test PRIVATE waterengine_core)
+
+    add_executable(scene_lod_test scene_lod_test.cpp)
+    target_link_libraries(scene_lod_test PRIVATE waterengine_core)
+    add_test(NAME animation.scene_lod COMMAND scene_lod_test)
+    add_executable(contact_pose_test contact_pose_test.cpp)
+    target_link_libraries(contact_pose_test PRIVATE waterengine_core)
+    add_test(NAME animation.contact_pose COMMAND contact_pose_test)
+
+    add_executable(character_stage_test character_stage_test.cpp)
+    target_link_libraries(character_stage_test PRIVATE waterengine_core)
+    add_test(NAME animation.character_stage COMMAND character_stage_test)
 
     add_executable(spring_bone_test spring_bone_test.cpp)
     target_link_libraries(spring_bone_test PRIVATE waterengine_core)
