@@ -16,14 +16,14 @@
   <img src="https://img.shields.io/badge/Lua-5.4%20%2B%20LuaLS-000080.svg" alt="Lua 5.4" />
   <img src="https://img.shields.io/badge/Blender-Python%20Pipeline-E87D0D.svg" alt="Python Blender" />
   <img src="https://img.shields.io/badge/Renderer-Google%20Filament-orange.svg" alt="Google Filament" />
-  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
+  <img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg" alt="MITNC-1.0 License" />
 </p>
 
 **WaterEngine** 是面向 **AI 辅助、文本优先游戏开发（Vibe Coding）** 的游戏引擎底座。桌面工作流以 Windows 为主；[Android arm64](android/ANDROID_PLAYER.md) 有独立的预览范围。
 
 Lua 脚本和 JSON 改动可以直接审阅差异。先离线查脚本，再用短无头回放验证逻辑；需要看效果时，再打开可玩的场景。分开的工作树和构建目录便于并行；共享契约和文件仍需协调。
 
-[MIT 协议核心](LICENSE)采用 C++20、Lua 5.4 与 LuaLS 声明、Filament 渲染和 Blender/Python 等离线工具。[公开 API](docs/PUBLIC_API.md)列出支持的作者入口；使用二进制时，以该构建的 `--help` 和 `--build-info` 为准。
+[源码可见的核心](LICENSE)采用 C++20、Lua 5.4 与 LuaLS 声明、Filament 渲染和 Blender/Python 等离线工具。[公开 API](docs/PUBLIC_API.md)列出支持的作者入口；使用二进制时，以该构建的 `--help` 和 `--build-info` 为准。
 
 ---
 
@@ -230,7 +230,8 @@ end
 
 ---
 
-## 九、开源协议
+## 九、许可证
 
-- 本项目采用 **[MIT License](LICENSE)** 开源，欢迎自由使用、修改与商业化集成。
+- 此主分支中 WaterEngine 有权重新许可的自研引擎代码采用 **[MIT + NO CLAUDE（MITNC-1.0）](LICENSE)**。源码仍可查看，但不是标准 MIT，也不是符合 OSI 定义的开源。
+- 先前发布的版本（包括 [v0.1.0-preview.3](https://github.com/waterdu/WaterEngine/releases/tag/v0.1.0-preview.3)）原有 MIT 授权不变。参见[许可范围与历史](LICENSE-SCOPE.md)。
 - 第三方开源组件许可声明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

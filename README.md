@@ -16,14 +16,14 @@
   <img src="https://img.shields.io/badge/Lua-5.4%20%2B%20LuaLS-000080.svg" alt="Lua 5.4" />
   <img src="https://img.shields.io/badge/Blender-Python%20Pipeline-E87D0D.svg" alt="Python Blender" />
   <img src="https://img.shields.io/badge/Renderer-Google%20Filament-orange.svg" alt="Google Filament" />
-  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
+  <img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg" alt="MITNC-1.0 License" />
 </p>
 
 **WaterEngine** is a game engine foundation for **AI-assisted, text-first game development (Vibe Coding)**. Its desktop workflow is Windows-first; [Android arm64 packages](android/ANDROID_PLAYER.md) have a separate preview scope.
 
 A Lua script or JSON change is easy to inspect in a diff. You can check the script offline, then run a short headless replay or open the playable scene when you need to judge the result. Separate worktrees and build directories help agents work in parallel; shared contracts and files still need coordination.
 
-The [MIT-licensed core](LICENSE) uses C++20, Lua 5.4 with LuaLS definitions, the Filament renderer and offline tools including Blender/Python. The [Public API](docs/PUBLIC_API.md) lists supported author-facing surfaces; when working from a binary, use its own `--help` and `--build-info` to confirm what that build supports.
+The [source-available core](LICENSE) uses C++20, Lua 5.4 with LuaLS definitions, the Filament renderer and offline tools including Blender/Python. The [Public API](docs/PUBLIC_API.md) lists supported author-facing surfaces; when working from a binary, use its own `--help` and `--build-info` to confirm what that build supports.
 
 ---
 
@@ -230,7 +230,8 @@ Use the [Public API](docs/PUBLIC_API.md) and [Runner reference](docs/API_RUNNER.
 
 ---
 
-## 9. Open source license
+## 9. License
 
-- This project is open-sourced under the **[MIT License](LICENSE)**; you are free to use, modify, and commercially integrate it.
+- WaterEngine-owned engine code on this branch is offered under **[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)**. It is source-available, not standard MIT or OSI open source.
+- Previously published versions, including [v0.1.0-preview.3](https://github.com/waterdu/WaterEngine/releases/tag/v0.1.0-preview.3), keep their original MIT grants. See the [license scope and history](LICENSE-SCOPE.md).
 - Third-party open-source component licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
