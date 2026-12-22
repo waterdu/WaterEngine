@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Lua-5.4%20%2B%20LuaLS-000080.svg" alt="Lua 5.4" />
   <img src="https://img.shields.io/badge/Blender-Python%20Pipeline-E87D0D.svg" alt="Python Blender" />
   <img src="https://img.shields.io/badge/Renderer-Google%20Filament-orange.svg" alt="Google Filament" />
-  <img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg" alt="MITNC-1.0 License" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20NO%20CLAUDE-blue.svg" alt="License | MIT + NO CLAUDE" /></a>
 </p>
 
 **WaterEngine** is a game engine foundation for **AI-assisted, text-first game development (Vibe Coding)**. Its desktop workflow is Windows-first; [Android arm64 packages](android/ANDROID_PLAYER.md) have a separate preview scope.

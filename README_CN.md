@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Lua-5.4%20%2B%20LuaLS-000080.svg" alt="Lua 5.4" />
   <img src="https://img.shields.io/badge/Blender-Python%20Pipeline-E87D0D.svg" alt="Python Blender" />
   <img src="https://img.shields.io/badge/Renderer-Google%20Filament-orange.svg" alt="Google Filament" />
-  <img src="https://img.shields.io/badge/License-MITNC--1.0-blue.svg" alt="MITNC-1.0 License" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20NO%20CLAUDE-blue.svg" alt="License | MIT + NO CLAUDE" /></a>
 </p>
 
 **WaterEngine** 是面向 **AI 辅助、文本优先游戏开发（Vibe Coding）** 的游戏引擎底座。桌面工作流以 Windows 为主；[Android arm64](android/ANDROID_PLAYER.md) 有独立的预览范围。
